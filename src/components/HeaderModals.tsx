@@ -17,6 +17,7 @@ import {
   UserPlus,
   Ban,
   Lock,
+  Video,
 } from 'lucide-react';
 import { ReelItem, UserProfile, NotificationItem, FollowListUser, FollowRequestItem } from '../types';
 import { playClickSound } from '../utils/audio';
@@ -29,6 +30,7 @@ import {
 } from '../firebase/services';
 import { getAdaptiveThumbnailUrl, getAdaptiveVideoUrl } from '../utils/cloudinary';
 import { FollowListModal } from './FollowListModal';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface MessagesModalProps {
   isOpen: boolean;
@@ -43,48 +45,21 @@ export const MessagesModal: React.FC<MessagesModalProps> = ({
   blockedUsernames = [],
   blockedByUsernames = [],
 }) => {
+  const { t } = useLanguage();
   const [activeChat, setActiveChat] = useState<string | null>(null);
   const [messageText, setMessageText] = useState('');
-  const [chats, setChats] = useState([
-    {
-      id: 'm1',
-      user: 'themandlaexplorer',
-      name: 'Mandla Explorer',
-      avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-      lastMessage: 'Awesome reel about the cosmic mystery! 🌌',
-      time: '10m',
-      unread: true,
-      history: [
-        { sender: 'them', text: 'Hey Baburam ji! Loved your latest reel!' },
-        { sender: 'me', text: 'Thank you! Exploring the 0-∞ concepts.' },
-        { sender: 'them', text: 'Awesome reel about the cosmic mystery! 🌌' }
-      ]
-    },
-    {
-      id: 'm2',
-      user: 'energy.108',
-      name: 'Energy Studio',
-      avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
-      lastMessage: 'Shall we collaborate on a funny animation clip?',
-      time: '2h',
-      unread: false,
-      history: [
-        { sender: 'them', text: 'Shall we collaborate on a funny animation clip?' }
-      ]
-    },
-    {
-      id: 'm3',
-      user: 'urban_wanderer',
-      name: 'Aman Sharma',
-      avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-      lastMessage: 'Nice shots! Which camera preset did you use?',
-      time: '1d',
-      unread: false,
-      history: [
-        { sender: 'them', text: 'Nice shots! Which camera preset did you use?' }
-      ]
-    }
-  ]);
+  const [chats, setChats] = useState<
+    Array<{
+      id: string;
+      user: string;
+      name: string;
+      avatar: string;
+      lastMessage: string;
+      time: string;
+      unread: boolean;
+      history: Array<{ sender: string; text: string }>;
+    }>
+  >([]);
 
   if (!isOpen) return null;
 
@@ -138,6 +113,14 @@ export const MessagesModal: React.FC<MessagesModalProps> = ({
 
         {/* Content */}
         {!activeChat ? (
+          chats.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12">
+              <div className="w-14 h-14 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center mb-3 text-zinc-500">
+                <MessageCircle size={24} />
+              </div>
+              <p className="text-sm font-bold text-zinc-300">{t.home.noMessages}</p>
+            </div>
+          ) : (
           <div className="flex-1 overflow-y-auto divide-y divide-zinc-800/60">
             {chats.map(chat => (
               <div
@@ -168,6 +151,7 @@ export const MessagesModal: React.FC<MessagesModalProps> = ({
               </div>
             ))}
           </div>
+          )
         ) : (
           <div className="flex-1 flex flex-col justify-between p-3 bg-zinc-950">
             <div className="flex-1 overflow-y-auto space-y-2 pr-1">
@@ -448,6 +432,7 @@ interface SearchModalProps {
     avatarUrl?: string;
   }) => Promise<void> | void;
   initialSelectedUser?: UserProfile | null;
+  onOpenCreate?: () => void;
 }
 
 export const SearchModal: React.FC<SearchModalProps> = ({
@@ -462,7 +447,9 @@ export const SearchModal: React.FC<SearchModalProps> = ({
   sentFollowRequestUsernames = [],
   onBlockUser,
   initialSelectedUser = null,
+  onOpenCreate,
 }) => {
+  const { t } = useLanguage();
   const [searchTerm, setSearchTerm] = useState('');
   const [reelResults, setReelResults] = useState<ReelItem[]>([]);
   const [userResults, setUserResults] = useState<UserProfile[]>([]);
@@ -1044,7 +1031,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                   autoFocus
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="रील, नाम या यूज़रनेम खोजें..."
+                  placeholder={t.home.searchPlaceholder}
                   className="w-full pl-8 pr-7 py-2 bg-zinc-900 border border-zinc-800 rounded-full text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
                 />
                 {searchTerm && (
@@ -1054,7 +1041,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                       setSearchTerm('');
                     }}
                     className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white text-xs w-4 h-4 flex items-center justify-center rounded-full hover:bg-zinc-800"
-                    title="साफ़ करें"
+                    title={t.home.clearSearch}
                   >
                     ✕
                   </button>
@@ -1067,7 +1054,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                 }}
                 className="text-xs text-zinc-400 hover:text-white px-2 py-1 rounded hover:bg-zinc-800 transition-colors"
               >
-                बंद करें
+                {t.common.close}
               </button>
             </div>
 
@@ -1078,7 +1065,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                 <div className="flex items-center gap-1.5">
                   <Film size={13} className="text-[#00FF88]" />
                   <span className="text-[11px] font-bold text-zinc-200">
-                    {trimmedTerm ? `"${trimmedTerm}" के नतीजे` : 'सबसे नई रीलें'}
+                    {trimmedTerm ? t.home.resultsFor(trimmedTerm) : t.home.latestReels}
                   </span>
                   {!isLoading && (
                     <span className="text-[10px] bg-zinc-800 text-zinc-300 px-1.5 py-0.5 rounded-full font-semibold">
@@ -1095,7 +1082,7 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                     }}
                     className="text-[10px] text-[#00FF88] hover:underline font-semibold"
                   >
-                    साफ़ करें
+                    {t.home.clearSearch}
                   </button>
                 )}
               </div>
@@ -1103,19 +1090,38 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               {isLoading ? (
                 <div className="flex-1 flex flex-col items-center justify-center gap-2.5 py-16 text-zinc-400">
                   <Loader2 size={24} className="animate-spin text-[#00FF88]" />
-                  <p className="text-xs font-medium">Firebase से खोज रहे हैं...</p>
+                  <p className="text-xs font-medium">{t.home.searchingFirebase}</p>
                 </div>
               ) : totalResultsCount === 0 ? (
                 <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-12">
-                  <div className="w-16 h-16 rounded-full bg-zinc-900/90 border border-zinc-800 flex items-center justify-center mb-3 shadow-[0_0_25px_rgba(0,255,136,0.08)]">
-                    <Search size={24} className="text-zinc-500" />
+                  <div className="w-18 h-18 rounded-3xl bg-gradient-to-tr from-[#00FF88]/15 via-[#00E5FF]/10 to-purple-500/15 border border-[#00FF88]/30 flex items-center justify-center mb-4 shadow-[0_0_25px_rgba(0,255,136,0.12)]">
+                    {trimmedTerm ? (
+                      <Search size={26} className="text-zinc-400" />
+                    ) : (
+                      <Film size={28} className="text-[#00FF88]" />
+                    )}
                   </div>
-                  <p className="text-base font-extrabold text-white mb-1">कुछ नहीं मिला</p>
-                  <p className="text-xs text-zinc-400 leading-relaxed max-w-[240px]">
-                    {trimmedTerm
-                      ? `"${trimmedTerm}" से मेल खाती कोई रील या यूज़र नहीं मिला। कोई अन्य शब्द लिखकर देखें।`
-                      : 'अभी कोई रील उपलब्ध नहीं है।'}
+                  <p className="text-base font-extrabold text-white mb-1.5 leading-snug">
+                    {trimmedTerm ? t.home.searchNoResultsTitle : t.home.noVideosTitle}
                   </p>
+                  <p className="text-xs text-zinc-400 leading-relaxed max-w-[260px] mb-5">
+                    {trimmedTerm
+                      ? t.home.searchNoResultsDesc(trimmedTerm)
+                      : t.home.noVideosDesc}
+                  </p>
+                  {onOpenCreate && (
+                    <button
+                      onClick={() => {
+                        playClickSound();
+                        onClose();
+                        onOpenCreate();
+                      }}
+                      className="px-5 py-2.5 rounded-full bg-gradient-to-r from-[#00FF88] to-[#00E5FF] text-black text-xs font-extrabold flex items-center gap-2 hover:brightness-105 transition-transform active:scale-95 shadow-[0_4px_20px_rgba(0,255,136,0.28)]"
+                    >
+                      <Video size={15} strokeWidth={2.5} />
+                      <span>{t.home.createReelBtn}</span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="px-2.5 pb-4 space-y-4">

@@ -32,44 +32,7 @@ interface FriendContact {
   avatar: string;
 }
 
-const DEFAULT_FRIENDS: FriendContact[] = [
-  {
-    id: 'f1',
-    name: 'Rohit Flow',
-    username: 'rohit_flow',
-    avatar: 'https://images.unsplash.com/photo-1508700115892-45ecd05ae2ad?w=150&auto=format&fit=crop&q=80',
-  },
-  {
-    id: 'f2',
-    name: 'Delhi Streetfood',
-    username: 'street_flavors',
-    avatar: 'https://images.unsplash.com/photo-1601050690597-df0568f70950?w=150&auto=format&fit=crop&q=80',
-  },
-  {
-    id: 'f3',
-    name: 'Riya Fitness',
-    username: 'fitness_riya',
-    avatar: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=150&auto=format&fit=crop&q=80',
-  },
-  {
-    id: 'f4',
-    name: 'Aman Sharma',
-    username: 'urban_wanderer',
-    avatar: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=150&auto=format&fit=crop&q=80',
-  },
-  {
-    id: 'f5',
-    name: 'Mandla Explorer',
-    username: 'themandlaexplorer',
-    avatar: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=150&auto=format&fit=crop&q=80',
-  },
-  {
-    id: 'f6',
-    name: 'Energy Studio',
-    username: 'energy.108',
-    avatar: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=150&auto=format&fit=crop&q=80',
-  },
-];
+const DEFAULT_FRIENDS: FriendContact[] = [];
 
 export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   isOpen,
@@ -292,64 +255,68 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
               </div>
             </div>
 
-            {/* Search Friends Input */}
-            <div className="relative">
-              <Search
-                size={14}
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
-              />
-              <input
-                type="text"
-                value={searchFriend}
-                onChange={(e) => setSearchFriend(e.target.value)}
-                placeholder="Search friends to send..."
-                className="w-full h-9 pl-9 pr-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
-              />
-            </div>
+            {DEFAULT_FRIENDS.length > 0 && (
+              <>
+                {/* Search Friends Input */}
+                <div className="relative">
+                  <Search
+                    size={14}
+                    className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400"
+                  />
+                  <input
+                    type="text"
+                    value={searchFriend}
+                    onChange={(e) => setSearchFriend(e.target.value)}
+                    placeholder="Search friends to send..."
+                    className="w-full h-9 pl-9 pr-3 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
+                  />
+                </div>
 
-            {/* Direct Send Friends Horizontal Row */}
-            <div>
-              <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block mb-2 px-1">
-                Direct Share
-              </span>
-              <div className="flex items-center gap-3 overflow-x-auto pb-1 no-scrollbar">
-                {filteredFriends.map((friend) => {
-                  const isSent = sentFriendIds.includes(friend.id);
-                  return (
-                    <div
-                      key={friend.id}
-                      className="flex flex-col items-center shrink-0 w-16 text-center"
-                    >
-                      <div className="relative mb-1">
-                        <img
-                          src={friend.avatar}
-                          alt={friend.name}
-                          className="w-12 h-12 rounded-full object-cover border border-zinc-700"
-                        />
-                        {isSent && (
-                          <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#00FF88] text-black flex items-center justify-center font-bold text-[9px] shadow">
-                            ✓
+                {/* Direct Send Friends Horizontal Row */}
+                <div>
+                  <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider block mb-2 px-1">
+                    Direct Share
+                  </span>
+                  <div className="flex items-center gap-3 overflow-x-auto pb-1 no-scrollbar">
+                    {filteredFriends.map((friend) => {
+                      const isSent = sentFriendIds.includes(friend.id);
+                      return (
+                        <div
+                          key={friend.id}
+                          className="flex flex-col items-center shrink-0 w-16 text-center"
+                        >
+                          <div className="relative mb-1">
+                            <img
+                              src={friend.avatar}
+                              alt={friend.name}
+                              className="w-12 h-12 rounded-full object-cover border border-zinc-700"
+                            />
+                            {isSent && (
+                              <div className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#00FF88] text-black flex items-center justify-center font-bold text-[9px] shadow">
+                                ✓
+                              </div>
+                            )}
                           </div>
-                        )}
-                      </div>
-                      <span className="text-[10px] text-zinc-300 font-medium truncate w-full">
-                        {friend.name.split(' ')[0]}
-                      </span>
-                      <button
-                        onClick={() => handleSendToFriend(friend.id, friend.name)}
-                        className={`mt-1 px-2 py-0.5 rounded-full text-[9px] font-bold transition-all w-full ${
-                          isSent
-                            ? 'bg-zinc-800 text-emerald-400 border border-emerald-500/30'
-                            : 'bg-[#00FF88] hover:bg-[#00e57a] text-black active:scale-95'
-                        }`}
-                      >
-                        {isSent ? 'Sent' : 'Send'}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+                          <span className="text-[10px] text-zinc-300 font-medium truncate w-full">
+                            {friend.name.split(' ')[0]}
+                          </span>
+                          <button
+                            onClick={() => handleSendToFriend(friend.id, friend.name)}
+                            className={`mt-1 px-2 py-0.5 rounded-full text-[9px] font-bold transition-all w-full ${
+                              isSent
+                                ? 'bg-zinc-800 text-emerald-400 border border-emerald-500/30'
+                                : 'bg-[#00FF88] hover:bg-[#00e57a] text-black active:scale-95'
+                            }`}
+                          >
+                            {isSent ? 'Sent' : 'Send'}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
 
             {/* Social Media Platforms Grid / Row */}
             <div>

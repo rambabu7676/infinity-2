@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import { Sparkles, X, Gift, CheckCircle2 } from 'lucide-react';
 import { playWheelTick, playWinChime } from '../utils/audio';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface SpinWheelModalProps {
   isOpen: boolean;
@@ -22,6 +23,7 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
   onWin,
   currentDiamonds,
 }) => {
+  const { t } = useLanguage();
   const [spinning, setSpinning] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [wonAmount, setWonAmount] = useState<number | null>(null);
@@ -109,7 +111,7 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
           onClick={onClose}
           disabled={spinning}
           className="absolute top-4 right-4 p-1.5 text-zinc-400 hover:text-white rounded-full bg-white/5 transition-colors disabled:opacity-30"
-          aria-label="Close"
+          aria-label={t.common.close}
         >
           <X size={18} />
         </button>
@@ -117,17 +119,17 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
         {/* Title */}
         <div className="flex items-center gap-2 mb-1">
           <Sparkles className="text-[#FFD700]" size={22} />
-          <h3 className="text-xl font-bold text-[#FFD700] tracking-wide">Spin To Win</h3>
+          <h3 className="text-xl font-bold text-[#FFD700] tracking-wide">{t.spinModal.title}</h3>
         </div>
 
-        {/* Disclaimer as specified */}
-        <p className="text-[10px] text-zinc-400 uppercase tracking-wider font-mono">
-          TEST DIAMONDS — No Monetary Value
+        {/* Subtitle / Explanation */}
+        <p className="text-[11px] text-zinc-300 leading-relaxed max-w-[280px]">
+          {t.spinModal.explanationNote}
         </p>
 
         {/* Current Balance */}
         <div className="mt-2 mb-4 px-3 py-1 bg-black/40 border border-emerald-500/30 rounded-full flex items-center gap-1.5 text-xs text-emerald-400 font-medium">
-          <span>Current Balance:</span>
+          <span>{t.spinModal.balanceLabel}</span>
           <span className="font-bold text-white">💎 {currentDiamonds}</span>
         </div>
 
@@ -220,12 +222,12 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
           {spinning ? (
             <span className="flex items-center gap-2">
               <span className="w-4 h-4 border-2 border-black border-t-transparent rounded-full animate-spin" />
-              SPINNING WHEEL...
+              {t.spinModal.spinningBtn}
             </span>
           ) : (
             <>
               <Gift size={16} />
-              FREE SPIN NOW
+              {t.spinModal.actionBtn}
             </>
           )}
         </button>
@@ -235,7 +237,7 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
           disabled={spinning}
           className="mt-3 text-xs text-zinc-500 hover:text-zinc-300 transition-colors"
         >
-          Close
+          {t.common.close}
         </button>
       </div>
 
@@ -246,18 +248,18 @@ export const SpinWheelModal: React.FC<SpinWheelModalProps> = ({
             <div className="w-14 h-14 mx-auto mb-3 rounded-full bg-emerald-500/20 border border-emerald-500/50 flex items-center justify-center text-emerald-400">
               <CheckCircle2 size={32} />
             </div>
-            <h4 className="text-lg font-bold text-white mb-1">Spin To Win! 🎉</h4>
+            <h4 className="text-lg font-bold text-white mb-1">{t.spinModal.wonTitle}</h4>
             <p className="text-sm text-emerald-300 font-medium mb-2">
-              बधाई हो! आपने जीते 💎 {wonAmount} Test Diamonds!
+              {t.spinModal.wonMessage(wonAmount)}
             </p>
-            <p className="text-[10px] text-zinc-400 mb-5">
-              Added to your test balance. No real monetary cash value.
+            <p className="text-[11px] text-zinc-300 leading-relaxed mb-5">
+              {t.spinModal.explanationNote}
             </p>
             <button
               onClick={handleClaimReward}
               className="w-full py-2.5 rounded-lg font-bold text-black bg-[#00FF88] hover:bg-[#00e57a] transition-all"
             >
-              Collect 💎 {wonAmount} Diamonds
+              {t.spinModal.collectBtn(wonAmount)}
             </button>
           </div>
         </div>

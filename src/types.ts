@@ -71,6 +71,13 @@ export interface ReelItem {
   };
 }
 
+export interface DailyVideoUploadStats {
+  date: string; // YYYY-MM-DD local date
+  count: number; // videos uploaded on that date
+  totalBytes: number; // total video bytes uploaded on that date
+  totalMB: number; // total video MB uploaded on that date (rounded to 2 decimals)
+}
+
 export interface UserProfile {
   uid?: string;
   email?: string;
@@ -93,6 +100,7 @@ export interface UserProfile {
   followingList?: string[]; // list of usernames followed by the user
   totalLikes?: number;
   totalViews?: number;
+  diamonds?: number;
   isGuest?: boolean;
   accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
   deactivatedAt?: number | null;
@@ -100,6 +108,10 @@ export interface UserProfile {
   deletionDays?: 7 | 30 | null;
   isAccountHidden?: boolean;
   preferredLanguage?: AppLanguage;
+  dailyVideoUploads?: DailyVideoUploadStats;
+  referredBy?: string;
+  profileColor?: 'green' | 'pink';
+  highlights?: { id: string; title: string; image: string }[];
 }
 
 export type AppLanguage = 'hi' | 'en';

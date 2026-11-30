@@ -10,11 +10,16 @@
  * Uses Unsigned Upload Presets for client-side uploads, or server-side /api/cloudinary proxy.
  */
 
+export const MAX_REEL_DURATION_SECONDS = 60;
+export const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
+
 export interface CloudinaryUploadOptions {
   folder?: 'reels' | 'stories' | 'posts';
   resourceType?: 'auto' | 'video' | 'image';
   tags?: string[];
   maxDimension?: number; // e.g. 1080
+  onProgress?: (percent: number) => void;
+  timeoutMs?: number;
 }
 
 export interface CloudinaryUploadResult {
@@ -355,22 +360,198 @@ export function getAdaptiveThumbnailUrl(
   return posterOrVideoUrl;
 }
 
+export function getVideoTooLargeMessage(isHi: boolean): string {
+  return isHi
+    ? 'वीडियो बहुत बड़ा है, 60 सेकंड या 50 MB से छोटा चुनें'
+    : 'Video is too large, please choose a file under 60 seconds and 50 MB';
+}
+
+export function formatUploadErrorMessage(err: unknown, isHi: boolean): string {
+  const rawMessage =
+    err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+  const lower = rawMessage.toLowerCase();
+
+  if (
+    (typeof navigator !== 'undefined' && navigator.onLine === false) ||
+    lower.includes('offline') ||
+    lower.includes('internet')
+  ) {
+    return isHi
+      ? 'इंटरनेट कनेक्शन नहीं है। कृपया नेटवर्क जांचकर दोबारा कोशिश करें।'
+      : 'No internet connection. Please check your network and try again.';
+  }
+
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return isHi
+      ? 'अपलोड में बहुत ज़्यादा समय लग गया (टाइमआउट)। कृपया बेहतर नेटवर्क में दोबारा कोशिश करें।'
+      : 'Upload timed out due to a slow connection. Please try again.';
+  }
+
+  if (
+    lower.includes('too large') ||
+    lower.includes('file size') ||
+    lower.includes('413') ||
+    lower.includes('50 mb') ||
+    lower.includes('60 सेकंड')
+  ) {
+    return getVideoTooLargeMessage(isHi);
+  }
+
+  if (lower.includes('network_error') || lower.includes('failed to fetch')) {
+    return isHi
+      ? 'नेटवर्क गड़बड़ी के कारण अपलोड पूरा नहीं हो सका। कृपया इंटरनेट जांचकर दोबारा कोशिश करें।'
+      : 'Network error prevented the upload from completing. Please check your connection and try again.';
+  }
+
+  if (lower.includes('aborted')) {
+    return isHi ? 'अपलोड रद्द कर दिया गया।' : 'Upload was cancelled.';
+  }
+
+  if (rawMessage.trim()) {
+    return isHi
+      ? `अपलोड फ़ेल हुआ: ${rawMessage.trim()}`
+      : `Upload failed: ${rawMessage.trim()}`;
+  }
+
+  return isHi
+    ? 'अपलोड फ़ेल हो गया। कृपया कुछ देर बाद दोबारा कोशिश करें।'
+    : 'Upload failed. Please try again in a moment.';
+}
+
+export function readVideoDurationSeconds(fileOrBlob: File | Blob): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const objectUrl = URL.createObjectURL(fileOrBlob);
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+    video.playsInline = true;
+
+    const cleanup = () => {
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute('src');
+      URL.revokeObjectURL(objectUrl);
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      cleanup();
+      reject(new Error('Could not read video duration'));
+    }, 8000);
+
+    video.onloadedmetadata = () => {
+      window.clearTimeout(timeoutId);
+      const duration = video.duration;
+      cleanup();
+      resolve(duration);
+    };
+
+    video.onerror = () => {
+      window.clearTimeout(timeoutId);
+      cleanup();
+      reject(new Error('Invalid or unreadable video file'));
+    };
+
+    video.src = objectUrl;
+  });
+}
+
+interface XhrUploadResult {
+  status: number;
+  responseText: string;
+}
+
+function postFormDataWithProgress(
+  url: string,
+  formData: FormData,
+  onProgress?: (percent: number) => void,
+  timeoutMs = 120000
+): Promise<XhrUploadResult> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', url, true);
+    xhr.timeout = timeoutMs;
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        const pct = Math.min(99, Math.max(1, Math.round((event.loaded / event.total) * 100)));
+        onProgress?.(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      resolve({
+        status: xhr.status,
+        responseText: xhr.responseText || '',
+      });
+    };
+
+    xhr.onerror = () => {
+      reject(
+        new Error(
+          typeof navigator !== 'undefined' && navigator.onLine === false
+            ? 'Upload offline'
+            : 'network_error'
+        )
+      );
+    };
+
+    xhr.ontimeout = () => {
+      reject(new Error('Upload timed out'));
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Upload aborted'));
+    };
+
+    xhr.send(formData);
+  });
+}
+
+function parseErrorResponse(responseText: string, status: number): string {
+  if (!responseText) return `HTTP ${status}`;
+  try {
+    const parsed = JSON.parse(responseText);
+    const msg = parsed?.error?.message || parsed?.error || parsed?.message;
+    if (typeof msg === 'string' && msg.trim()) {
+      return msg.trim();
+    }
+  } catch {
+    // Plain text error response
+  }
+  return responseText.slice(0, 200);
+}
+
 /**
  * Main Upload Function to Cloudinary:
  * Uploads media (Reel video, Story photo/video, or Post photo/video)
- * 
+ *
  * Rules strictly followed:
  * - Never exposes API Secret on client
  * - Compresses images before upload
+ * - Enforces 50 MB max video size before sending bytes
+ * - Reports real upload progress (0-100%) via onProgress callback
+ * - Throws clear descriptive errors on offline/network/server failures
  * - Automatically produces f_auto,q_auto optimized delivery URLs
  */
 export async function uploadMediaToCloudinary(
   fileOrBlob: File | Blob,
   options: CloudinaryUploadOptions = {}
 ): Promise<CloudinaryUploadResult> {
-  const isVideo = fileOrBlob.type?.startsWith('video/') || false;
+  const { onProgress, timeoutMs = 120000 } = options;
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error('Upload offline');
+  }
+
+  const isVideo = fileOrBlob.type?.startsWith('video/') || options.resourceType === 'video';
   const resourceType = isVideo ? 'video' : 'image';
   const folder = options.folder ? `infinity_app/${options.folder}` : 'infinity_app';
+
+  if (isVideo && fileOrBlob.size > MAX_VIDEO_SIZE_BYTES) {
+    throw new Error('File size exceeds 50 MB limit');
+  }
+
+  onProgress?.(2);
 
   // 1. Compress image client-side if it's an image
   let uploadPayload: Blob = fileOrBlob;
@@ -383,23 +564,29 @@ export async function uploadMediaToCloudinary(
     );
   }
 
+  onProgress?.(5);
+
   const { cloudName, uploadPreset } = getCloudinaryConfig();
 
   // Try Server-Side Proxy First if available (keeps everything on backend)
+  let serverNotConfigured = false;
   try {
     const formData = new FormData();
     formData.append('file', uploadPayload);
     formData.append('resource_type', resourceType);
     formData.append('folder', folder);
 
-    const serverRes = await fetch('/api/cloudinary/upload', {
-      method: 'POST',
-      body: formData,
-    });
+    const serverRes = await postFormDataWithProgress(
+      '/api/cloudinary/upload',
+      formData,
+      onProgress,
+      timeoutMs
+    );
 
-    if (serverRes.ok) {
-      const data = await serverRes.json();
+    if (serverRes.status >= 200 && serverRes.status < 300) {
+      const data = JSON.parse(serverRes.responseText || '{}');
       if (data.secure_url) {
+        onProgress?.(100);
         const optimized = getOptimizedCloudinaryUrl(data.secure_url, { resourceType });
         const thumb =
           resourceType === 'video'
@@ -414,15 +601,31 @@ export async function uploadMediaToCloudinary(
           resourceType,
           format: data.format || (isVideo ? 'mp4' : 'jpg'),
           bytes: data.bytes || uploadPayload.size,
-          width: data.width || (isVideo ? 1080 : 1080),
-          height: data.height || (isVideo ? 1920 : 1920),
+          width: data.width || 1080,
+          height: data.height || 1920,
           duration: data.duration,
           createdAt: data.created_at || new Date().toISOString(),
         };
       }
+      throw new Error('Invalid server response during upload');
+    }
+
+    const errMsg = parseErrorResponse(serverRes.responseText, serverRes.status);
+    if (serverRes.status === 400 && errMsg.toLowerCase().includes('not configured')) {
+      serverNotConfigured = true;
+    } else if (serverRes.status === 404) {
+      // Proxy route absent (static preview)
+      serverNotConfigured = true;
+    } else {
+      throw new Error(errMsg);
     }
   } catch (err) {
-    // Server endpoint not active or fallback to direct client unsigned upload
+    if (!serverNotConfigured) {
+      // Only fall back to direct upload when credentials exist client-side and server wasn't reached cleanly
+      if (!(cloudName && uploadPreset)) {
+        throw err;
+      }
+    }
   }
 
   // 2. Direct Unsigned Upload to Cloudinary API (NO API SECRET REQUIRED)
@@ -434,24 +637,20 @@ export async function uploadMediaToCloudinary(
 
     const uploadUrl = `https://api.cloudinary.com/v1_1/${cloudName}/${resourceType}/upload`;
 
-    const response = await fetch(uploadUrl, {
-      method: 'POST',
-      body: formData,
-    });
+    const response = await postFormDataWithProgress(uploadUrl, formData, onProgress, timeoutMs);
 
-    if (!response.ok) {
-      const errorText = await response.text();
-      let parsedMessage = errorText;
-      try {
-        const parsed = JSON.parse(errorText);
-        parsedMessage = parsed.error?.message || errorText;
-      } catch {
-        // ignore
-      }
-      throw new Error(`Cloudinary Upload Failed: ${parsedMessage}`);
+    if (response.status < 200 || response.status >= 300) {
+      const parsedMessage = parseErrorResponse(response.responseText, response.status);
+      throw new Error(parsedMessage);
     }
 
-    const data = await response.json();
+    const data = JSON.parse(response.responseText || '{}');
+    if (!data.secure_url) {
+      throw new Error('Cloudinary did not return a valid media URL');
+    }
+
+    onProgress?.(100);
+
     const optimized = getOptimizedCloudinaryUrl(data.secure_url, { resourceType });
     const thumb =
       resourceType === 'video'
@@ -473,23 +672,27 @@ export async function uploadMediaToCloudinary(
     };
   }
 
-  // 3. Fallback / Demonstration Mode when credentials are not yet entered in .env:
-  // Creates an accessible blob URL and simulated Cloudinary public ID so the user can test the UI immediately
-  const localUrl = URL.createObjectURL(uploadPayload);
-  const simId = `infinity_sim_${Date.now()}`;
-  return {
-    publicId: simId,
-    secureUrl: localUrl,
-    optimizedUrl: localUrl,
-    thumbnailUrl: isVideo
-      ? 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?w=700&auto=format&fit=crop&q=80'
-      : localUrl,
-    resourceType,
-    format: isVideo ? 'mp4' : 'jpg',
-    bytes: uploadPayload.size,
-    width: 1080,
-    height: 1920,
-    duration: isVideo ? 15 : undefined,
-    createdAt: new Date().toISOString(),
-  };
+  // 3. Local preview mode ONLY when neither server nor client Cloudinary credentials are configured
+  if (serverNotConfigured) {
+    onProgress?.(100);
+    const localUrl = URL.createObjectURL(uploadPayload);
+    const simId = `infinity_sim_${Date.now()}`;
+    return {
+      publicId: simId,
+      secureUrl: localUrl,
+      optimizedUrl: localUrl,
+      thumbnailUrl: isVideo
+        ? 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?w=700&auto=format&fit=crop&q=80'
+        : localUrl,
+      resourceType,
+      format: isVideo ? 'mp4' : 'jpg',
+      bytes: uploadPayload.size,
+      width: 1080,
+      height: 1920,
+      duration: isVideo ? 15 : undefined,
+      createdAt: new Date().toISOString(),
+    };
+  }
+
+  throw new Error('Upload service is unavailable');
 }

@@ -1,5 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
-import confetti from 'canvas-confetti';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   MessageCircle,
   Bell,
@@ -17,10 +16,10 @@ import {
   Clapperboard,
   PlusSquare
 } from 'lucide-react';
-import { INITIAL_REELS } from './data/mockReels';
-import { ActiveTab, AppLanguage, CreateMode, FeedType, ReelComment, ReelItem, StoryItem, StorySlide, UserProfile, NotificationItem, BlockedUserEntry, FollowListUser, FollowRequestItem } from './types';
+import { ActiveTab, AppLanguage, CreateMode, DailyVideoUploadStats, FeedType, ReelComment, ReelItem, StoryItem, StorySlide, UserProfile, NotificationItem, BlockedUserEntry, FollowListUser, FollowRequestItem } from './types';
 import { useLanguage } from './i18n/LanguageContext';
 import { translations } from './i18n/translations';
+import { getActiveThemeColorHex } from './utils/theme';
 import { HomeFeedView } from './components/HomeFeedView';
 import { ExploreView } from './components/ExploreView';
 import { ShareSheetModal } from './components/ShareSheetModal';
@@ -34,7 +33,7 @@ import { StoryViewerModal } from './components/StoryViewerModal';
 import { StoryCreateModal } from './components/StoryCreateModal';
 import { AuthModal } from './components/AuthModal';
 import { MessagesModal, NotificationsModal, SearchModal } from './components/HeaderModals';
-import { playClickSound, playWinChime, playLikePop } from './utils/audio';
+import { playClickSound, playLikePop } from './utils/audio';
 import { RefreshResultStatus } from './hooks/usePullToRefresh';
 import {
   saveReelToFirebase,
@@ -49,6 +48,7 @@ import {
   STORY_TTL_MS,
   savePostToFirebase,
   saveUserProfileToFirebase,
+  saveUserDiamondsToFirebase,
   getUserProfileFromFirebase,
   updateUserProfileDetailsInFirebase,
   reportReelInFirebase,
@@ -93,7 +93,11 @@ import {
   declineFollowRequestInFirebase,
   removeFollowerInFirebase,
   updateAccountPrivacyInFirebase,
+  getDailyVideoUploadsFromFirebase,
+  recordDailyVideoUploadInFirebase,
+  normalizeDailyVideoUploadStats,
 } from './firebase/services';
+import { auth } from './firebase/config';
 import {
   subscribeToAuthState,
   fetchUserProfile,
@@ -142,6 +146,7 @@ export default function App() {
   const [searchInitialUser, setSearchInitialUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [hasEnteredApp, setHasEnteredApp] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
 
   // Creator All Likes real-time list from Firebase (reels + posts)
   const [firebaseCreatorLikeItems, setFirebaseCreatorLikeItems] = useState<CreatorLikeContentItem[]>([]);
@@ -177,6 +182,7 @@ export default function App() {
     isPrivate: false,
     totalLikes: 0,
     totalViews: 0,
+    diamonds: 0,
     followingList: [],
     isGuest: false,
   };
@@ -237,45 +243,22 @@ export default function App() {
   };
 
   const [diamonds, setDiamonds] = useState(0);
-  const [reels, setReels] = useState<ReelItem[]>(() =>
-    INITIAL_REELS.map((r) => ({ ...r, isLiked: false, isDisliked: false, isSaved: false, isFollowing: false }))
-  );
+  const [reels, setReels] = useState<ReelItem[]>([]);
   const [reelsHydratedFromDb, setReelsHydratedFromDb] = useState(false);
   const reelsRef = useRef<ReelItem[]>(reels);
   reelsRef.current = reels;
-  const INITIAL_REEL_IDS = React.useMemo(() => new Set(INITIAL_REELS.map((r) => r.id)), []);
   const syncedPostsCountUidRef = useRef<string | null>(null);
 
-  // Sync saved Reels and Auth State from Firebase
+  // Sync Firebase Auth state and track auth readiness before attaching Firestore listeners
   useEffect(() => {
-    const initFirebaseData = async () => {
-      try {
-        const savedReels = await getReelsFromFirebase();
-
-        if (savedReels && savedReels.length > 0) {
-          setReels((prev) => {
-            const sanitizedSaved = savedReels.map((r) => ({
-              ...r,
-              isLiked: false,
-              isDisliked: false,
-              isSaved: false,
-              isFollowing: false,
-            }));
-            const savedIds = new Set(sanitizedSaved.map((r) => r.id));
-            const remaining = prev.filter((r) => !savedIds.has(r.id));
-            return [...sanitizedSaved, ...remaining];
-          });
-        }
-      } catch (err) {
-        console.warn('Could not load data from Firebase:', err);
-      } finally {
-        setReelsHydratedFromDb(true);
-      }
-    };
-    initFirebaseData();
+    let isMounted = true;
+    void auth.authStateReady().finally(() => {
+      if (isMounted) setAuthReady(true);
+    });
 
     // Listen for Firebase Auth user state changes
     const unsubscribe = subscribeToAuthState(async (user) => {
+      if (isMounted) setAuthReady(true);
       if (isGoogleReauthInProgress()) {
         return;
       }
@@ -292,6 +275,15 @@ export default function App() {
                 ...profile,
                 uid: user.uid,
                 email: user.email || profile.email,
+                postsCount: Math.max(0, profile.postsCount ?? 0),
+                followers: Math.max(0, profile.followers ?? 0),
+                following: Math.max(0, profile.following ?? 0),
+                successfulReferrals: Math.max(0, profile.successfulReferrals ?? 0),
+                totalLikes: Math.max(0, profile.totalLikes ?? 0),
+                totalViews: Math.max(0, profile.totalViews ?? 0),
+                diamonds: Math.max(0, profile.diamonds ?? 0),
+                isBlueTick: Boolean(profile.isBlueTick),
+                isPremium: Boolean(profile.isPremium),
               }
             : {
                 ...EMPTY_PROFILE,
@@ -311,6 +303,9 @@ export default function App() {
 
           const langSyncedProfile = syncLanguageAfterSignIn(resolved.profile);
           setUserProfile(langSyncedProfile);
+          setDiamonds(
+            langSyncedProfile.isGuest ? 0 : Math.max(0, langSyncedProfile.diamonds ?? 0)
+          );
           setHasEnteredApp(true);
           setAuthModalOpen(false);
           if (resolved.toastTitle && resolved.toastDesc) {
@@ -329,8 +324,50 @@ export default function App() {
       }
     });
 
-    return () => unsubscribe();
+    return () => {
+      isMounted = false;
+      unsubscribe();
+    };
   }, []);
+
+  // Load saved Reels from Firebase once Auth is ready and the user has entered the app
+  useEffect(() => {
+    if (!authReady || !hasEnteredApp) return;
+    let isCancelled = false;
+
+    const initFirebaseData = async () => {
+      try {
+        const savedReels = await getReelsFromFirebase();
+        if (isCancelled) return;
+
+        if (savedReels && savedReels.length > 0) {
+          setReels((prev) => {
+            const sanitizedSaved = savedReels.map((r) => ({
+              ...r,
+              isLiked: false,
+              isDisliked: false,
+              isSaved: false,
+              isFollowing: false,
+            }));
+            const savedIds = new Set(sanitizedSaved.map((r) => r.id));
+            const remaining = prev.filter((r) => !savedIds.has(r.id));
+            return [...sanitizedSaved, ...remaining];
+          });
+        }
+      } catch (err) {
+        console.warn('Could not load data from Firebase:', err);
+      } finally {
+        if (!isCancelled) {
+          setReelsHydratedFromDb(true);
+        }
+      }
+    };
+
+    void initFirebaseData();
+    return () => {
+      isCancelled = true;
+    };
+  }, [authReady, hasEnteredApp]);
 
   // Load user's Likes, Saved reels, and Following list from Firebase subcollections
   useEffect(() => {
@@ -477,11 +514,12 @@ export default function App() {
 
   // Subscribe globally to accounts marked private so non-followers never see their content
   useEffect(() => {
+    if (!authReady || !hasEnteredApp) return;
     const unsubscribe = subscribeToPrivateUsernames((usernames) => {
       setPrivateUsernames(usernames);
     });
     return () => unsubscribe();
-  }, []);
+  }, [authReady, hasEnteredApp]);
 
   // Real-time following list, incoming follow requests, and sent follow requests for logged-in user
   useEffect(() => {
@@ -611,6 +649,7 @@ export default function App() {
 
   // Subscribe to real-time active stories (<24h) from Firebase and auto-expire every minute
   useEffect(() => {
+    if (!authReady || !hasEnteredApp) return;
     const unsubscribe = subscribeToStoriesFromFirebase((loadedStories) => {
       setFirebaseStories(loadedStories);
       setStoryNowTick(Date.now());
@@ -624,7 +663,7 @@ export default function App() {
       unsubscribe();
       clearInterval(expiryTimer);
     };
-  }, []);
+  }, [authReady, hasEnteredApp]);
 
   // Load seen stories map for the logged-in user
   useEffect(() => {
@@ -775,52 +814,18 @@ export default function App() {
 
   // 🎲 WEIGHTED SPIN LOGIC: 80% (10 to 50) | 20% (60 to 100)
   const handleSpinWin = (win: number) => {
-    setDiamonds((prev) => prev + win);
-    showToast(t.toasts.spinWinTitle, t.toasts.spinWinDesc(win));
-  };
-
-  // 👥 Referral Simulation (5 = Blue Tick | 6 = Premium)
-  const handleSimulateReferral = () => {
-    playClickSound();
-    const nextCount = userProfile.successfulReferrals + 1;
-    let blue = userProfile.isBlueTick;
-    let gold = userProfile.isPremium;
-
-    if (nextCount >= 5) blue = true;
-    if (nextCount >= 6) gold = true;
-
-    setUserProfile((prev) => ({
-      ...prev,
-      successfulReferrals: nextCount,
-      isBlueTick: blue,
-      isPremium: gold,
-    }));
-
-    setDiamonds((prev) => prev + 10);
-    playWinChime();
-
-    try {
-      confetti({
-        particleCount: 50,
-        spread: 60,
-        origin: { y: 0.7 },
-        colors: ['#00FF88', '#FFD700', '#FFFFFF'],
-      });
-    } catch {
-      // fallback
+    const current = userProfileRef.current;
+    if (current.isGuest || !current.uid || current.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return;
     }
-
-    let milestoneNote = '';
-    if (nextCount === 5) {
-      milestoneNote = t.toasts.blueTickUnlockedNote;
-    } else if (nextCount === 6) {
-      milestoneNote = t.toasts.goldenThemeUnlockedNote;
-    }
-
-    showToast(
-      t.toasts.referralTitle,
-      t.toasts.referralDesc(nextCount, milestoneNote)
+    const nextDiamonds = Math.max(0, diamonds + win);
+    setDiamonds(nextDiamonds);
+    setUserProfile((prev) =>
+      prev.uid === current.uid && !prev.isGuest ? { ...prev, diamonds: nextDiamonds } : prev
     );
+    void saveUserDiamondsToFirebase(current, nextDiamonds);
+    showToast(t.toasts.spinWinTitle, t.toasts.spinWinDesc(win));
   };
 
   const handleLogout = async () => {
@@ -1395,15 +1400,60 @@ export default function App() {
     playClickSound();
     const guestProfile = createGuestProfile();
     setUserProfile(guestProfile);
+    setDiamonds(0);
+    setNotifications([]);
+    setBlockedUsers([]);
+    setBlockedByUsernames([]);
+    setIncomingFollowRequests([]);
+    setSentFollowRequestUsernames([]);
+    setSeenStoriesMap({});
     setHasEnteredApp(true);
     setActiveTab('Home');
     setAuthModalOpen(false);
     showToast(t.toasts.guestActiveTitle, t.toasts.guestActiveDesc);
   };
 
+  const handleRefreshDailyVideoUploads = useCallback(async (): Promise<DailyVideoUploadStats> => {
+    const current = userProfileRef.current;
+    if (current.isGuest || !current.uid || current.uid === 'guest_user') {
+      return normalizeDailyVideoUploadStats(null);
+    }
+    const latest = await getDailyVideoUploadsFromFirebase(current);
+    setUserProfile((prev) =>
+      prev.uid === current.uid && !prev.isGuest
+        ? { ...prev, dailyVideoUploads: latest }
+        : prev
+    );
+    return latest;
+  }, []);
+
+  const handleRecordDailyVideoUpload = useCallback(async (uploadedBytes: number): Promise<DailyVideoUploadStats> => {
+    const current = userProfileRef.current;
+    if (current.isGuest || !current.uid || current.uid === 'guest_user') {
+      return normalizeDailyVideoUploadStats(null);
+    }
+    const updatedStats = await recordDailyVideoUploadInFirebase(current, uploadedBytes);
+    setUserProfile((prev) =>
+      prev.uid === current.uid && !prev.isGuest
+        ? { ...prev, dailyVideoUploads: updatedStats }
+        : prev
+    );
+    return updatedStats;
+  }, []);
+
   // Media Upload & Publishing (Reels and Posts)
   const handlePublishReel = async (newReel: ReelItem, format: 'Reel' | 'Post' = 'Reel') => {
     const isRealUser = Boolean(!userProfile.isGuest && userProfile.uid && userProfile.uid !== 'guest_user');
+    if (!isRealUser) {
+      showToast(
+        t.common.loginRequiredTitle,
+        language === 'hi'
+          ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+          : 'Guests cannot upload. Please log in first.'
+      );
+      setAuthModalOpen(true);
+      return;
+    }
     const reelWithTimestamp: ReelItem = {
       ...newReel,
       ...(isRealUser && userProfile.uid ? { uid: userProfile.uid } : {}),
@@ -1654,8 +1704,13 @@ export default function App() {
     return true;
   });
 
-  const userReels = reels.filter((r) => r.user === userProfile.username || r.id === '3');
-  const savedReels = reels.filter((r) => r.isSaved);
+  const userReels = reels.filter(
+    (r) =>
+      !isGuestUser &&
+      Boolean(userProfile.username) &&
+      (r.uid && userProfile.uid ? r.uid === userProfile.uid : r.user === userProfile.username)
+  );
+  const savedReels = isGuestUser ? [] : reels.filter((r) => r.isSaved);
 
   const creatorLikeItems: CreatorLikeContentItem[] = React.useMemo(() => {
     if (isGuestUser || !userProfile.username) return [];
@@ -1740,7 +1795,7 @@ export default function App() {
     return 'updated';
   };
 
-  // Sync real uploaded postsCount once on boot if stored postsCount was 0 while user already has uploaded reels
+  // Sync real uploaded postsCount once on boot so stored postsCount matches actual Firebase reels
   useEffect(() => {
     if (!reelsHydratedFromDb || isGuestUser || !userProfile.uid || !userProfile.username) {
       return;
@@ -1750,22 +1805,20 @@ export default function App() {
     }
     syncedPostsCountUidRef.current = userProfile.uid;
 
-    const myUploadedCount = reelsRef.current.filter(
-      (r) =>
-        !INITIAL_REEL_IDS.has(r.id) &&
-        (r.uid ? r.uid === userProfile.uid : r.user === userProfile.username)
+    const myUploadedCount = reelsRef.current.filter((r) =>
+      r.uid ? r.uid === userProfile.uid : r.user === userProfile.username
     ).length;
 
-    if ((userProfile.postsCount || 0) === 0 && myUploadedCount > 0) {
+    if ((userProfile.postsCount ?? 0) !== myUploadedCount) {
       setUserProfile((prev) => {
-        if (prev.uid !== userProfile.uid || prev.isGuest || (prev.postsCount || 0) > 0) {
+        if (prev.uid !== userProfile.uid || prev.isGuest) {
           return prev;
         }
         return { ...prev, postsCount: myUploadedCount };
       });
       void updateUserPostsCountInFirebase(userProfile, myUploadedCount);
     }
-  }, [reelsHydratedFromDb, isGuestUser, userProfile.uid, userProfile.username, INITIAL_REEL_IDS]);
+  }, [reelsHydratedFromDb, isGuestUser, userProfile.uid, userProfile.username]);
 
   const isOwnerOfReel = (reel: ReelItem | null | undefined): boolean => {
     if (!reel || isGuestUser) return false;
@@ -2183,6 +2236,9 @@ export default function App() {
     const langSyncedProfile = syncLanguageAfterSignIn(resolved.profile);
     const activeBundle = translations[languageRef.current];
     setUserProfile(langSyncedProfile);
+    setDiamonds(
+      langSyncedProfile.isGuest ? 0 : Math.max(0, langSyncedProfile.diamonds ?? 0)
+    );
     setHasEnteredApp(true);
     if (redirectHome) {
       setActiveTab('Home');
@@ -2202,6 +2258,7 @@ export default function App() {
     name: string;
     username: string;
     bio: string;
+    profileColor?: 'green' | 'pink';
   }): Promise<{ success: boolean; error?: string }> => {
     if (userProfile.isGuest || !userProfile.uid || userProfile.uid === 'guest_user') {
       showToast(t.common.loginRequiredTitle, t.toasts.profileEditLoginDesc);
@@ -2244,7 +2301,6 @@ export default function App() {
             // Cannot dismiss login screen until user chooses Mobile Number, Google, or Guest
           }}
           onContinueAsGuest={handleContinueAsGuest}
-          onAddBonusDiamonds={(amount) => setDiamonds((prev) => prev + amount)}
           onLanguageChange={handleChangeLanguage}
           onAuthSuccess={(newProfile) => {
             void handleAuthComplete(newProfile, true);
@@ -2383,6 +2439,16 @@ export default function App() {
           <button
             onClick={() => {
               playClickSound();
+              if (isGuestUser) {
+                showToast(
+                  t.common.loginRequiredTitle,
+                  language === 'hi'
+                    ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+                    : 'Guests cannot upload. Please log in first.'
+                );
+                setAuthModalOpen(true);
+                return;
+              }
               setVideoUploadModalVisible(true);
             }}
             className="px-3 py-1.5 rounded-lg bg-[#00FF88] hover:bg-[#00e57a] text-black text-xs font-bold flex items-center gap-1.5 transition-all active:scale-95 shadow-[0_0_15px_rgba(0,255,136,0.3)]"
@@ -2393,18 +2459,21 @@ export default function App() {
             <span className="sm:hidden">{t.nav.uploadShort}</span>
           </button>
 
-          {/* Spin To Win Trigger */}
-          <button
-            onClick={() => {
-              playClickSound();
-              setSpinModalVisible(true);
-            }}
-            className="px-2.5 py-1.5 rounded-lg bg-[#FFD700]/15 hover:bg-[#FFD700]/25 text-[#FFD700] border border-[#FFD700]/30 text-xs font-bold flex items-center gap-1.5 transition-all"
-            title={t.nav.spinWinTitle}
-          >
-            <span>💎</span>
-            <span className="hidden md:inline">{diamonds}</span>
-          </button>
+          {/* Test Diamonds Trigger (only visible for logged-in users) */}
+          {!isGuestUser && (
+            <button
+              onClick={() => {
+                playClickSound();
+                setSpinModalVisible(true);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-[#FFD700]/15 hover:bg-[#FFD700]/25 text-[#FFD700] border border-[#FFD700]/30 text-xs font-bold flex items-center gap-1.5 transition-all"
+              title={t.nav.spinWinTitle}
+            >
+              <span>💎</span>
+              <span className="hidden sm:inline">{t.nav.testDiamondsLabel}</span>
+              <span className="hidden md:inline">({diamonds})</span>
+            </button>
+          )}
 
           {/* Mobile Frame Toggle */}
           <button
@@ -2497,6 +2566,7 @@ export default function App() {
                 onOpenSearch={() => setSearchVisible(true)}
                 onSelectReel={(reel) => setSelectedVideo(reel)}
                 onRefreshFeed={handleRefreshFeedReels}
+                onOpenCreate={() => switchMainTab('Create')}
                 deletionScheduledAt={userProfile.deletionScheduledAt}
                 onCancelDeletion={handleCancelAccountDeletion}
               />
@@ -2515,6 +2585,7 @@ export default function App() {
                 )}
                 onSelectReel={(reel) => setSelectedVideo(reel)}
                 onRefreshFeed={handleRefreshFeedReels}
+                onOpenCreate={() => switchMainTab('Create')}
               />
             )}
 
@@ -2527,8 +2598,25 @@ export default function App() {
                   onPublishReel={handlePublishReel}
                   userProfileName={userProfile.name}
                   userProfileUsername={userProfile.username}
-                  onOpenUploadModal={() => setVideoUploadModalVisible(true)}
+                  onOpenUploadModal={() => {
+                    if (isGuestUser) {
+                      showToast(
+                        t.common.loginRequiredTitle,
+                        language === 'hi'
+                          ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+                          : 'Guests cannot upload. Please log in first.'
+                      );
+                      setAuthModalOpen(true);
+                      return;
+                    }
+                    setVideoUploadModalVisible(true);
+                  }}
                   onRecordingChange={setIsCameraRecording}
+                  isGuest={isGuestUser}
+                  onOpenAuth={() => setAuthModalOpen(true)}
+                  dailyVideoUploads={userProfile.dailyVideoUploads}
+                  onRefreshDailyVideoUploads={handleRefreshDailyVideoUploads}
+                  onRecordDailyVideoUpload={handleRecordDailyVideoUpload}
                 />
               </div>
             )}
@@ -2544,9 +2632,9 @@ export default function App() {
                   allReels={reels}
                   allLikesItems={creatorLikeItems}
                   onOpenSettings={() => setSettingsVisible(true)}
-                  onSimulateReferral={handleSimulateReferral}
                   onSelectReel={(reel) => setSelectedVideo(reel)}
                   onUpdateProfile={(updated) => {
+                    if (isGuestUser) return;
                     const next = { ...userProfile, ...updated };
                     setUserProfile(next);
                     saveUserProfileToFirebase(next);
@@ -2594,18 +2682,16 @@ export default function App() {
             </span>
           </button>
 
-          {/* 2. Center Floating Create (+) Button with Rainbow Gradient Ring */}
+          {/* 2. Center Floating Create (+) Button (Solid green, no multi-color gradient) */}
           <button
             onClick={() => {
               playClickSound();
               switchMainTab('Create');
             }}
-            className="p-[2.5px] bg-gradient-to-tr from-[#00FF88] via-[#00E5FF] via-[#3B82F6] to-[#A855F7] rounded-full shadow-[0_0_15px_rgba(0,255,136,0.3)] hover:scale-105 active:scale-95 transition-all"
+            className="w-11 h-11 bg-[#00FF88] text-black rounded-full flex items-center justify-center shadow-md hover:bg-[#00e57a] active:scale-95 transition-all min-h-[44px] min-w-[44px]"
             aria-label={t.nav.createAria}
           >
-            <div className="w-11 h-11 bg-black rounded-full flex items-center justify-center">
-              <Plus size={24} strokeWidth={2.5} className="text-white" />
-            </div>
+            <Plus size={24} strokeWidth={2.5} className="text-black" />
           </button>
 
           {/* 3. Profile Button */}
@@ -2617,14 +2703,22 @@ export default function App() {
             className="flex flex-col items-center justify-center gap-1 transition-transform active:scale-90"
             aria-label={t.nav.profile}
           >
-            <CircleUser
-              size={25}
-              className={
-                activeTab === 'Profile'
-                  ? 'text-white stroke-[2.2]'
-                  : 'text-zinc-400 hover:text-white stroke-[1.8]'
-              }
-            />
+            <div
+              className={`w-6 h-6 rounded-full p-[1.5px] transition-all ${
+                activeTab === 'Profile' ? 'ring-2' : ''
+              }`}
+              style={{ borderColor: getActiveThemeColorHex(userProfile) }}
+            >
+              {userProfile.avatarUrl ? (
+                <img
+                  src={userProfile.avatarUrl}
+                  alt="Profile"
+                  className="w-full h-full rounded-full object-cover"
+                />
+              ) : (
+                <CircleUser size={22} className="text-zinc-400" />
+              )}
+            </div>
             <span
               className={`text-[10px] ${
                 activeTab === 'Profile' ? 'font-bold text-white' : 'font-medium text-zinc-400'
@@ -2770,7 +2864,6 @@ export default function App() {
           isOpen={authModalOpen}
           onClose={() => setAuthModalOpen(false)}
           onContinueAsGuest={handleContinueAsGuest}
-          onAddBonusDiamonds={(amount) => setDiamonds((prev) => prev + amount)}
           onLanguageChange={handleChangeLanguage}
           onAuthSuccess={(newProfile) => {
             void handleAuthComplete(newProfile, false);
@@ -2792,6 +2885,11 @@ export default function App() {
           onPublish={handlePublishReel}
           username={userProfile.username}
           userAvatar={userProfile.avatarUrl}
+          isGuest={isGuestUser}
+          onOpenAuth={() => setAuthModalOpen(true)}
+          dailyVideoUploads={userProfile.dailyVideoUploads}
+          onRefreshDailyVideoUploads={handleRefreshDailyVideoUploads}
+          onRecordDailyVideoUpload={handleRecordDailyVideoUpload}
         />
 
         {/* DIRECT MESSAGES MODAL */}
@@ -2827,6 +2925,11 @@ export default function App() {
           privateUsernames={privateUsernames}
           sentFollowRequestUsernames={sentFollowRequestUsernames}
           onBlockUser={handleBlockUser}
+          onOpenCreate={() => {
+            setSearchVisible(false);
+            setSearchInitialUser(null);
+            switchMainTab('Create');
+          }}
           onSelectReel={(r) => {
             const existing = reels.find((item) => item.id === r.id);
             const reelToPlay = existing

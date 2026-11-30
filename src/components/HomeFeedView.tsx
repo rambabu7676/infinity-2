@@ -11,7 +11,9 @@ import {
   WifiOff,
   Battery,
   Users,
-  Clock
+  Clock,
+  Film,
+  Video
 } from 'lucide-react';
 import { ReelItem, StoryItem, UserProfile, FeedType } from '../types';
 import { playClickSound } from '../utils/audio';
@@ -43,6 +45,7 @@ interface HomeFeedViewProps {
   onOpenSearch: () => void;
   onSelectReel: (reel: ReelItem) => void;
   onRefreshFeed?: () => Promise<RefreshResultStatus>;
+  onOpenCreate?: () => void;
   deletionScheduledAt?: number | null;
   onCancelDeletion?: () => Promise<void> | void;
 }
@@ -63,6 +66,7 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
   onOpenSearch,
   onSelectReel,
   onRefreshFeed,
+  onOpenCreate,
   deletionScheduledAt,
   onCancelDeletion,
 }) => {
@@ -285,9 +289,6 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
             title={t.home.messagesTitle}
           >
             <MessageSquare size={21} className="stroke-[2]" />
-            <span className="absolute -top-1.5 -right-2 bg-[#E11D48] text-white text-[9px] font-bold min-w-[16px] h-4 rounded-full flex items-center justify-center px-1 ring-2 ring-black">
-              3
-            </span>
           </button>
 
           {/* 2. Notifications Icon with real unread badge */}
@@ -555,26 +556,48 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
               <div ref={loadMoreSentinelRef} className="h-6 w-full" aria-hidden="true" />
             )}
           </>
-        ) : (
+        ) : feedType === 'Following' && reels.length > 0 ? (
           <div className="py-16 px-6 text-center flex flex-col items-center justify-center">
             <div className="w-14 h-14 rounded-full bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-400 mb-3">
               <Users size={24} className="text-[#00FF88]" />
             </div>
             <p className="text-white text-sm font-bold mb-1">
-              {feedType === 'Following' ? t.home.noFollowedPostsTitle : t.home.noVideosTitle}
+              {t.home.noFollowedPostsTitle}
             </p>
             <p className="text-zinc-500 text-xs max-w-xs mb-4">
-              {feedType === 'Following' ? t.home.noFollowedPostsDesc : t.home.noVideosDesc}
+              {t.home.noFollowedPostsDesc}
             </p>
-            {feedType === 'Following' && (
+            <button
+              onClick={() => {
+                playClickSound();
+                setFeedType('ForYou');
+              }}
+              className="px-4 py-2 rounded-full bg-[#00FF88] text-black text-xs font-bold hover:bg-[#00e57a] transition-transform active:scale-95 shadow-md shadow-[#00FF88]/20"
+            >
+              {t.home.discoverCreatorsBtn}
+            </button>
+          </div>
+        ) : (
+          <div className="py-16 px-6 text-center flex flex-col items-center justify-center">
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#00FF88]/15 via-[#00E5FF]/10 to-purple-500/15 border border-[#00FF88]/30 flex items-center justify-center mb-4 shadow-[0_0_30px_rgba(0,255,136,0.12)]">
+              <Film size={32} className="text-[#00FF88]" />
+            </div>
+            <p className="text-white text-base font-extrabold mb-1.5 leading-snug">
+              {t.home.noVideosTitle}
+            </p>
+            <p className="text-zinc-400 text-xs max-w-xs mb-5 leading-relaxed">
+              {t.home.noVideosDesc}
+            </p>
+            {onOpenCreate && (
               <button
                 onClick={() => {
                   playClickSound();
-                  setFeedType('ForYou');
+                  onOpenCreate();
                 }}
-                className="px-4 py-2 rounded-full bg-[#00FF88] text-black text-xs font-bold hover:bg-[#00e57a] transition-transform active:scale-95 shadow-md shadow-[#00FF88]/20"
+                className="px-6 py-2.5 rounded-full bg-gradient-to-r from-[#00FF88] to-[#00E5FF] text-black text-sm font-extrabold flex items-center gap-2 hover:brightness-105 transition-transform active:scale-95 shadow-[0_4px_20px_rgba(0,255,136,0.28)]"
               >
-                {t.home.discoverCreatorsBtn}
+                <Video size={16} strokeWidth={2.5} />
+                <span>{t.home.createReelBtn}</span>
               </button>
             )}
           </div>

@@ -86,11 +86,12 @@ export async function signUpWithEmail(
     successfulReferrals: 0,
     dailyFollows: 0,
     avatarUrl: defaultAvatar,
-    bio: 'Dream Big | Create | Inspire ✨',
+    bio: '',
     isPrivate: false,
     followingList: [],
     totalLikes: 0,
     totalViews: 0,
+    diamonds: 0,
   };
 
   const userDocRef = doc(db, 'users', user.uid);
@@ -130,11 +131,12 @@ export async function logInWithEmail(email: string, pass: string): Promise<UserP
       successfulReferrals: 0,
       dailyFollows: 0,
       avatarUrl: user.photoURL || generateDefaultAvatar(user.uid),
-      bio: 'Dream Big | Create | Inspire ✨',
+      bio: '',
       isPrivate: false,
       followingList: [],
       totalLikes: 0,
       totalViews: 0,
+      diamonds: 0,
     };
     try {
       await setDoc(doc(db, 'users', user.uid), { ...profile, updatedAt: Date.now() }, { merge: true });
@@ -147,18 +149,23 @@ export async function logInWithEmail(email: string, pass: string): Promise<UserP
 }
 
 // Log In with Google (Popup)
-export async function logInWithGoogle(): Promise<UserProfile> {
+export async function logInWithGoogle(referredBy?: string): Promise<UserProfile> {
   const provider = new GoogleAuthProvider();
   const userCredential = await signInWithPopup(auth, provider);
   const user = userCredential.user;
 
+  const cleanReferredBy = (referredBy || '').trim().toLowerCase();
+  const rawUsername = (user.email?.split('@')[0] || `user_${user.uid.slice(0, 6)}`)
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '');
+
+  if (cleanReferredBy && cleanReferredBy === rawUsername) {
+    throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
+  }
+
   let profile = await fetchUserProfile(user.uid);
 
   if (!profile) {
-    const rawUsername = (user.email?.split('@')[0] || `user_${user.uid.slice(0, 6)}`)
-      .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '');
-
     profile = {
       uid: user.uid,
       email: user.email || '',
@@ -173,17 +180,29 @@ export async function logInWithGoogle(): Promise<UserProfile> {
       successfulReferrals: 0,
       dailyFollows: 0,
       avatarUrl: user.photoURL || generateDefaultAvatar(rawUsername),
-      bio: 'Dream Big | Create | Inspire ✨',
+      bio: '',
       isPrivate: false,
       followingList: [],
       totalLikes: 0,
       totalViews: 0,
+      diamonds: 0,
+      ...(cleanReferredBy && cleanReferredBy !== rawUsername ? { referredBy: cleanReferredBy } : {}),
     };
 
     try {
       await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: Date.now(), updatedAt: Date.now() }, { merge: true });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+    }
+  } else if (cleanReferredBy && cleanReferredBy !== profile.username && !profile.referredBy) {
+    if (cleanReferredBy === profile.username) {
+      throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
+    }
+    profile.referredBy = cleanReferredBy;
+    try {
+      await setDoc(doc(db, 'users', user.uid), { referredBy: cleanReferredBy, updatedAt: Date.now() }, { merge: true });
+    } catch {
+      // ignore
     }
   }
 
@@ -231,38 +250,40 @@ export async function signInWithPhoneAuto(
   const phoneSuffix = cleanPhone.slice(-4) || Math.floor(1000 + Math.random() * 9000).toString();
   const generatedUsername = `user_${phoneSuffix}`;
   const generatedUid = `phone_${cleanPhone.replace('+', '')}`;
+  const cleanReferredBy = (referralCode || '').trim().toLowerCase();
+
+  if (cleanReferredBy && cleanReferredBy === generatedUsername) {
+    throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
+  }
 
   // Check if profile exists already
   let profile = await fetchUserProfile(generatedUid);
 
   if (!profile) {
-    // 31 days validity in milliseconds: 31 * 24 * 60 * 60 * 1000
-    const now = Date.now();
-    const expiry31Days = now + 31 * 24 * 60 * 60 * 1000;
-
     profile = {
       uid: generatedUid,
       phone: cleanPhone,
-      email: `${generatedUsername}@infinity.app`,
-      name: `Infinity Creator`,
+      email: '',
+      name: generatedUsername,
       username: generatedUsername,
       postsCount: 0,
       followers: 0,
       following: 0,
       isBlueTick: false,
       isPremium: false,
-      badgeExpiryDate: expiry31Days,
       goldenThemeEnabled: false,
       referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
       successfulReferrals: 0,
       dailyFollows: 0,
       avatarUrl: generateDefaultAvatar(generatedUsername),
-      bio: 'Infinity Verified Creator ✨ | Short Videos & Reels',
+      bio: '',
       isPrivate: false,
       followingList: [],
       totalLikes: 0,
       totalViews: 0,
+      diamonds: 0,
       isGuest: false,
+      ...(cleanReferredBy && cleanReferredBy !== generatedUsername ? { referredBy: cleanReferredBy } : {}),
     };
 
     try {
@@ -270,6 +291,13 @@ export async function signInWithPhoneAuto(
       await setDoc(doc(db, 'users', generatedUsername), { ...profile, updatedAt: Date.now() }, { merge: true });
     } catch (err) {
       console.warn('Could not persist phone user to firestore, using local profile:', err);
+    }
+  } else if (cleanReferredBy && cleanReferredBy !== profile.username && !profile.referredBy) {
+    profile.referredBy = cleanReferredBy;
+    try {
+      await setDoc(doc(db, 'users', generatedUid), { referredBy: cleanReferredBy, updatedAt: Date.now() }, { merge: true });
+    } catch {
+      // ignore
     }
   }
 
@@ -280,7 +308,8 @@ export async function signInWithPhoneAuto(
 export function createGuestProfile(): UserProfile {
   return {
     uid: 'guest_user',
-    name: 'Guest User',
+    email: '',
+    name: '',
     username: 'guest',
     postsCount: 0,
     followers: 0,
@@ -290,12 +319,13 @@ export function createGuestProfile(): UserProfile {
     referralCode: '',
     successfulReferrals: 0,
     dailyFollows: 0,
-    avatarUrl: 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80',
-    bio: 'Browsing Infinity in Guest Mode (लॉगिन करें लाइक और कमेंट के लिए)',
+    avatarUrl: '',
+    bio: '',
     isPrivate: false,
     followingList: [],
     totalLikes: 0,
     totalViews: 0,
+    diamonds: 0,
     isGuest: true,
   };
 }

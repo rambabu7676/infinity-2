@@ -33,7 +33,7 @@ const PRESET_BACKGROUNDS = [
   { id: 'abstract', name: '0-∞ Cosmic', url: 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=800&auto=format&fit=crop&q=80', gradient: 'from-emerald-500/40 via-black to-teal-500/40' }
 ];
 
-const STICKERS = ['🔥 HOT', '✨ VIBES', '⚡️ 0-∞', '💎 100 DIAMONDS', '📍 MUMBAI', '🎧 LIVE MUSIC'];
+const STICKERS = ['🔥 HOT', '✨ VIBES', '⚡️ 0-∞', '💎 100 TEST DIAMONDS', '📍 MUMBAI', '🎧 LIVE MUSIC'];
 
 export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
   isOpen,

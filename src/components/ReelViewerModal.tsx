@@ -959,14 +959,15 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               )}
             </button>
 
-            {/* Spin Wheel Shortcut */}
+            {/* Test Diamonds Shortcut */}
             <button
               onClick={onOpenSpin}
-              className="p-1.5 rounded-full bg-gradient-to-tr from-amber-400 to-emerald-400 text-black font-extrabold transition-transform hover:scale-105 active:scale-95 shadow-md"
+              className="px-2.5 py-1 rounded-full bg-gradient-to-tr from-amber-400 to-emerald-400 text-black text-[11px] font-extrabold flex items-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-md"
               title={t.reelViewer.spinTitle}
               aria-label={t.reelViewer.spinTitle}
             >
-              <Sparkles size={17} strokeWidth={2.5} />
+              <Sparkles size={14} strokeWidth={2.5} />
+              <span>{t.reelViewer.spinTitle}</span>
             </button>
           </div>
         </header>

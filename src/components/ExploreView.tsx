@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Search, Play, Eye, X, WifiOff } from 'lucide-react';
+import { Search, Play, Eye, X, WifiOff, Film, Video } from 'lucide-react';
 import { ReelItem } from '../types';
 import { playClickSound } from '../utils/audio';
 import { usePullToRefresh, RefreshResultStatus } from '../hooks/usePullToRefresh';
@@ -10,11 +10,13 @@ import {
   getAdaptiveVideoUrl,
   NetworkSpeedTier,
 } from '../utils/cloudinary';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface ExploreViewProps {
   reels: ReelItem[];
   onSelectReel: (reel: ReelItem) => void;
   onRefreshFeed?: () => Promise<RefreshResultStatus>;
+  onOpenCreate?: () => void;
 }
 
 const PAGE_SIZE = 12;
@@ -23,7 +25,9 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   reels,
   onSelectReel,
   onRefreshFeed,
+  onOpenCreate,
 }) => {
+  const { t } = useLanguage();
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedTag, setSelectedTag] = useState('All');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
@@ -111,7 +115,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search accounts, audio, reels..."
+            placeholder={t.home.explorePlaceholder}
             className="flex-1 bg-transparent text-xs text-white placeholder-zinc-500 outline-none"
           />
           {searchQuery && (
@@ -164,11 +168,12 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
       {offlineError && !isRefreshing && (
         <div className="mx-auto mt-2 mb-1.5 px-3 py-1 rounded-full bg-zinc-900/95 border border-zinc-700/80 text-zinc-200 text-[11px] font-semibold flex items-center justify-center gap-1.5 shadow-md animate-fadeIn">
           <WifiOff size={12} className="text-amber-400 shrink-0" />
-          <span>इंटरनेट जाँचें</span>
+          <span>{t.home.checkInternet}</span>
         </div>
       )}
 
-      {/* 3-Column Discover Grid (Tight 1px Instagram Search Feed Layout) */}
+      {/* 3-Column Discover Grid (Tight 1px Instagram Search Feed Layout) OR Empty State */}
+      {visibleReels.length > 0 ? (
       <div className="grid grid-cols-3 gap-[1px] p-0 flex-1 bg-black">
         {visibleReels.map((item, idx) => {
           // Dynamic tile sizing: featured tiles or standard square
@@ -215,6 +220,33 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           );
         })}
       </div>
+      ) : (
+        <div className="flex-1 flex flex-col items-center justify-center text-center px-6 py-16">
+          <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-[#00FF88]/15 via-[#00E5FF]/10 to-purple-500/15 border border-[#00FF88]/30 flex items-center justify-center mb-4 shadow-[0_0_30px_rgba(0,255,136,0.12)]">
+            <Film size={32} className="text-[#00FF88]" />
+          </div>
+          <p className="text-white text-base font-extrabold mb-1.5 leading-snug">
+            {reels.length === 0 ? t.home.noVideosTitle : t.home.searchNoResultsTitle}
+          </p>
+          <p className="text-zinc-400 text-xs max-w-xs mb-5 leading-relaxed">
+            {reels.length === 0
+              ? t.home.noVideosDesc
+              : t.home.searchNoResultsDesc(searchQuery.trim() || selectedTag)}
+          </p>
+          {onOpenCreate && (
+            <button
+              onClick={() => {
+                playClickSound();
+                onOpenCreate();
+              }}
+              className="px-6 py-2.5 rounded-full bg-gradient-to-r from-[#00FF88] to-[#00E5FF] text-black text-sm font-extrabold flex items-center gap-2 hover:brightness-105 transition-transform active:scale-95 shadow-[0_4px_20px_rgba(0,255,136,0.28)]"
+            >
+              <Video size={16} strokeWidth={2.5} />
+              <span>{t.home.createReelBtn}</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Infinite Scroll Sentinel */}
       {hasMore && <div ref={loadMoreSentinelRef} className="h-6 w-full shrink-0" aria-hidden="true" />}

@@ -81,6 +81,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  // Parse ref query param from URL on open
+  useEffect(() => {
+    if (isOpen && typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const refParam = params.get('ref');
+      if (refParam) {
+        setReferralCode(refParam);
+      }
+    }
+  }, [isOpen]);
+
   // When Phone tab opens, show SIM hint picker suggestion automatically
   useEffect(() => {
     if (isOpen && authMethod === 'phone' && !phoneNumber) {
@@ -168,10 +179,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       const profile = await signInWithPhoneAuto(phoneNumber, referralCode);
 
-      if (referralCode.trim()) {
-        onAddBonusDiamonds?.(1000);
-      }
-
       playWinChime();
       setSuccessMsg(t.auth.loginSuccessUser(profile.username));
 
@@ -196,10 +203,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     try {
       // Try real popup first, or build fast instant profile from detected account
       try {
-        const profile = await logInWithGoogle();
-        if (referralCode.trim()) {
-          onAddBonusDiamonds?.(1000);
-        }
+        const profile = await logInWithGoogle(referralCode);
         playWinChime();
         setSuccessMsg(t.auth.googleSuccessMsg(profile.name));
         setTimeout(() => {
@@ -213,6 +217,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
       // Fast one-tap account creator without friction
       const usernameDerived = accEmail.split('@')[0].replace(/[^a-z0-9_]/g, '');
+      const cleanRef = referralCode.trim().toLowerCase();
+      if (cleanRef && cleanRef === usernameDerived) {
+        throw new Error(t.auth.selfReferralError);
+      }
+
       const oneTapProfile: UserProfile = {
         uid: `google_${usernameDerived}`,
         email: accEmail,
@@ -227,17 +236,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         successfulReferrals: 0,
         dailyFollows: 0,
         avatarUrl: `https://api.dicebear.com/7.x/avataaars/svg?seed=${usernameDerived}`,
-        bio: 'Infinity Creator ✨ | Verified User',
+        bio: '',
         isPrivate: false,
         followingList: [],
         totalLikes: 0,
         totalViews: 0,
+        diamonds: 0,
         isGuest: false,
+        ...(cleanRef && cleanRef !== usernameDerived ? { referredBy: cleanRef } : {}),
       };
-
-      if (referralCode.trim()) {
-        onAddBonusDiamonds?.(1000);
-      }
 
       playWinChime();
       setSuccessMsg(t.auth.oneTapGoogleSuccessMsg(accName));
@@ -397,14 +404,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <div className="p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl space-y-1">
             <label className="text-[11px] font-bold text-white flex items-center gap-1.5">
               <Gift size={12} className="text-[#00FF88]" />
-              <span>{t.auth.referralLabel}</span>
+              <span>{t.auth.friendUsernameLabel}</span>
             </label>
             <input
               type="text"
               value={referralCode}
-              onChange={(e) => setReferralCode(e.target.value.toUpperCase())}
-              placeholder={t.auth.referralPlaceholder}
-              className="w-full px-3 py-1.5 bg-black border border-zinc-800 rounded-lg text-xs font-mono font-bold text-white placeholder-zinc-500 uppercase focus:outline-none focus:border-[#00FF88]"
+              onChange={(e) => setReferralCode(e.target.value.trim())}
+              placeholder={t.auth.friendUsernamePlaceholder}
+              className="w-full px-3 py-1.5 bg-black border border-zinc-800 rounded-lg text-xs font-mono font-bold text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
             />
           </div>
 

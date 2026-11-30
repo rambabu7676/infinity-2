@@ -111,7 +111,18 @@
         "deletionDays": { "type": ["number", "null"] },
         "isAccountHidden": { "type": "boolean" },
         "isPrivate": { "type": "boolean" },
-        "preferredLanguage": { "type": "string", "enum": ["hi", "en"] }
+        "preferredLanguage": { "type": "string", "enum": ["hi", "en"] },
+        "referredBy": { "type": "string", "description": "Username of the friend who invited/referred this user" },
+        "dailyVideoUploads": {
+          "type": "object",
+          "description": "Daily video upload quota tracking (date YYYY-MM-DD, count, totalBytes, totalMB)",
+          "properties": {
+            "date": { "type": "string" },
+            "count": { "type": "number" },
+            "totalBytes": { "type": "number" },
+            "totalMB": { "type": "number" }
+          }
+        }
       },
       "required": ["name", "username"]
     },

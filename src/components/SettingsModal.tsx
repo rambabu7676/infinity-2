@@ -24,6 +24,7 @@ import {
   Ban,
   Languages,
   UserPlus,
+  User,
 } from 'lucide-react';
 import { playClickSound, playWinChime } from '../utils/audio';
 import { getCloudinaryConfig, uploadMediaToCloudinary, CloudinaryUploadResult } from '../utils/cloudinary';
@@ -170,19 +171,27 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         {/* User Account Status Box */}
         <div className="p-3 bg-zinc-900/90 border border-zinc-800 rounded-2xl mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={userProfile?.avatarUrl || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80'}
-              alt={userProfile?.username || 'User'}
-              className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0"
-            />
+            {userProfile?.avatarUrl ? (
+              <img
+                src={userProfile.avatarUrl}
+                alt={userProfile?.username || 'User'}
+                className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0"
+              />
+            ) : (
+              <div className="w-10 h-10 rounded-full bg-zinc-800 border border-zinc-700 flex items-center justify-center shrink-0">
+                <User size={18} className="text-zinc-400" />
+              </div>
+            )}
             <div className="min-w-0">
               <p className="text-xs font-bold text-white truncate">
-                {userProfile?.name || t.settings.infinityUser}
+                {isGuestUser
+                  ? t.auth.guestTab
+                  : userProfile?.name || userProfile?.username || t.settings.infinityUser}
               </p>
               <p className="text-[11px] text-[#00FF88] truncate font-mono">
-                @{userProfile?.username || 'creator'}
+                @{isGuestUser ? 'guest' : userProfile?.username || 'user'}
               </p>
-              {userProfile?.email && (
+              {!isGuestUser && userProfile?.email && (
                 <p className="text-[10px] text-zinc-400 truncate">
                   {userProfile.email}
                 </p>
@@ -197,7 +206,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               }}
               className="ml-2 px-2.5 py-1.5 rounded-xl bg-[#00FF88]/15 hover:bg-[#00FF88]/25 text-[#00FF88] text-[11px] font-bold shrink-0 transition-colors border border-[#00FF88]/30"
             >
-              {userProfile?.email ? t.settings.switchAuth : t.settings.logIn}
+              {!isGuestUser ? t.settings.switchAuth : t.settings.logIn}
             </button>
           )}
         </div>
@@ -340,50 +349,60 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Coins size={18} className="text-[#00FF88]" />
             <div className="flex-1">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-semibold text-zinc-100">{t.settings.creatorMonetization}</span>
-                <span className="text-[10px] bg-emerald-500/20 text-[#00FF88] px-1.5 py-0.5 rounded font-mono font-bold">₹1 / 1K</span>
-              </div>
+              <span className="text-sm font-semibold text-zinc-100">{t.settings.creatorMonetization}</span>
               <p className="text-[11px] text-zinc-400">{t.settings.creatorMonetizationSub}</p>
             </div>
           </div>
 
-          {/* Royal Golden Look Switch */}
-          <div
-            onClick={() => {
-              playClickSound();
-              onToggleGoldenTheme?.();
-            }}
-            className="flex items-center justify-between p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
-          >
-            <div className="flex items-center gap-3">
-              <Crown size={18} className="text-[#FFD700]" />
-              <div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-semibold text-white">{t.settings.royalGoldenLook}</span>
-                  <span className="text-[9px] bg-amber-500/20 text-[#FFD700] px-1.5 py-0.2 rounded font-bold">
-                    {t.settings.vipBadge}
-                  </span>
-                </div>
-                <p className="text-[10px] text-zinc-400">
-                  {userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6
-                    ? t.settings.goldenActiveSub
-                    : t.settings.goldenLockedSub}
-                </p>
-              </div>
-            </div>
+          {/* Royal Golden Look Switch (Hidden for Guest Users) */}
+          {!isGuestUser && (
             <div
-              className={`w-10 h-5 rounded-full p-0.5 transition-colors ${
-                goldenThemeEnabled ? 'bg-gradient-to-r from-amber-500 to-[#FFD700]' : 'bg-zinc-700'
+              onClick={() => {
+                if (!(userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)) {
+                  return;
+                }
+                playClickSound();
+                onToggleGoldenTheme?.();
+              }}
+              className={`flex items-center justify-between p-3 rounded-xl transition-colors ${
+                userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6
+                  ? 'hover:bg-zinc-800/80 cursor-pointer'
+                  : 'opacity-60 cursor-not-allowed'
               }`}
             >
+              <div className="flex items-center gap-3">
+                <Crown size={18} className="text-[#FFD700]" />
+                <div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-semibold text-white">{t.settings.royalGoldenLook}</span>
+                    <span className="text-[9px] bg-amber-500/20 text-[#FFD700] px-1.5 py-0.2 rounded font-bold">
+                      {t.settings.vipBadge}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-zinc-400">
+                    {userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6
+                      ? t.settings.goldenActiveSub
+                      : t.settings.goldenLockedSub}
+                  </p>
+                </div>
+              </div>
               <div
-                className={`w-4 h-4 rounded-full bg-black transition-transform ${
-                  goldenThemeEnabled ? 'translate-x-5' : 'translate-x-0'
+                className={`w-10 h-5 rounded-full p-0.5 transition-colors ${
+                  goldenThemeEnabled && (userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)
+                    ? 'bg-gradient-to-r from-amber-500 to-[#FFD700]'
+                    : 'bg-zinc-700'
                 }`}
-              />
+              >
+                <div
+                  className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                    goldenThemeEnabled && (userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)
+                      ? 'translate-x-5'
+                      : 'translate-x-0'
+                  }`}
+                />
+              </div>
             </div>
-          </div>
+          )}
 
           {/* INFINITY Support & Feedback */}
           <div
@@ -1074,11 +1093,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeSubModal === 'diamonds-rules' && (
               <div className="text-xs text-zinc-300 space-y-2">
                 <p className="font-semibold text-[#FFD700]">
-                  {t.settings.diamondsModal.rule}
+                  {t.settings.diamondsModal.title}
                 </p>
-                <p>{t.settings.diamondsModal.desc}</p>
-                <p className="text-[11px] text-zinc-400 italic">
-                  {t.settings.diamondsModal.note}
+                <p className="leading-relaxed text-zinc-200">
+                  {t.settings.diamondsModal.comingSoonNote}
                 </p>
               </div>
             )}
@@ -1193,87 +1211,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {activeSubModal === 'creator-monetization' && (
-              <div className="space-y-3">
-                <div className="p-3 bg-gradient-to-br from-emerald-950/60 to-zinc-900 border border-emerald-500/50 rounded-xl space-y-2">
-                  <div className="flex items-center gap-1.5">
-                    <Coins size={16} className="text-[#00FF88]" />
-                    <span className="text-xs font-bold text-[#00FF88]">
-                      {t.settings.monetizationModal.policyTitle}
-                    </span>
-                  </div>
-                  <p className="text-xs text-white font-medium leading-relaxed bg-black/40 p-2.5 rounded-lg border border-emerald-500/30">
-                    {t.settings.monetizationModal.policyText}
-                  </p>
+              <div className="p-6 bg-zinc-900/90 border border-zinc-800 rounded-2xl flex flex-col items-center justify-center text-center space-y-3">
+                <div className="w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
+                  <Coins size={24} className="text-[#00FF88]" />
                 </div>
-
-                {/* Earnings & View Count Breakdown */}
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <div className="p-2.5 bg-zinc-900/90 rounded-xl border border-zinc-800">
-                    <p className="text-[10px] text-zinc-400">{t.settings.monetizationModal.totalViews}</p>
-                    <p className="text-sm font-black text-white mt-0.5">1,200,000</p>
-                    <span className="text-[9px] text-zinc-500">{t.settings.monetizationModal.rawViews}</span>
-                  </div>
-                  <div className="p-2.5 bg-zinc-900/90 rounded-xl border border-emerald-500/30">
-                    <p className="text-[10px] text-[#00FF88]">{t.settings.monetizationModal.verifiedViews}</p>
-                    <p className="text-sm font-black text-[#00FF88] mt-0.5">1,080,000</p>
-                    <span className="text-[9px] text-emerald-400/80">{t.settings.monetizationModal.authenticRate}</span>
-                  </div>
-                  <div className="p-2.5 bg-zinc-900/90 rounded-xl border border-rose-500/30">
-                    <p className="text-[10px] text-rose-400">{t.settings.monetizationModal.filteredViews}</p>
-                    <p className="text-sm font-black text-rose-400 mt-0.5">120,000</p>
-                    <span className="text-[9px] text-zinc-500">{t.settings.monetizationModal.zeroPayout}</span>
-                  </div>
-                  <div className="p-2.5 bg-zinc-900/90 rounded-xl border border-[#FFD700]/30">
-                    <p className="text-[10px] text-[#FFD700]">{t.settings.monetizationModal.estPayout}</p>
-                    <p className="text-sm font-black text-[#FFD700] mt-0.5">₹1,080</p>
-                    <span className="text-[9px] text-[#FFD700]/80">{t.settings.monetizationModal.rateText}</span>
-                  </div>
-                </div>
-
-                {/* 4 Core Anti-Bot Verification Rules */}
-                <div className="p-3 bg-zinc-900/70 border border-zinc-800 rounded-xl space-y-2 text-[11px] text-zinc-300">
-                  <p className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Shield size={14} className="text-[#00E5FF]" />
-                    <span>{t.settings.monetizationModal.shieldTitle}</span>
-                  </p>
-                  <div className="space-y-1.5">
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 size={13} className="text-[#00FF88] shrink-0 mt-0.5" />
-                      <span>
-                        <strong>{t.settings.monetizationModal.rule1Title}</strong>{' '}
-                        {t.settings.monetizationModal.rule1Desc}
-                      </span>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 size={13} className="text-[#00FF88] shrink-0 mt-0.5" />
-                      <span>
-                        <strong>{t.settings.monetizationModal.rule2Title}</strong>{' '}
-                        {t.settings.monetizationModal.rule2Desc}
-                      </span>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 size={13} className="text-[#00FF88] shrink-0 mt-0.5" />
-                      <span>
-                        <strong>{t.settings.monetizationModal.rule3Title}</strong>{' '}
-                        {t.settings.monetizationModal.rule3Desc}
-                      </span>
-                    </div>
-                    <div className="flex items-start gap-2">
-                      <CheckCircle2 size={13} className="text-[#00FF88] shrink-0 mt-0.5" />
-                      <span>
-                        <strong>{t.settings.monetizationModal.rule4Title}</strong>{' '}
-                        {t.settings.monetizationModal.rule4Desc}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="text-center py-1">
-                  <span className="text-[10px] text-zinc-400">
-                    {t.settings.monetizationModal.statusLabel}{' '}
-                    <span className="text-[#00FF88] font-bold">{t.settings.monetizationModal.statusValue}</span>
-                  </span>
-                </div>
+                <p className="text-sm font-bold text-white leading-relaxed">
+                  {t.settings.monetizationModal.comingSoonMessage}
+                </p>
               </div>
             )}
 

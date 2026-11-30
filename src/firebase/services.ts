@@ -33,6 +33,7 @@ import {
   FollowListUser,
   FollowRequestItem,
   AppLanguage,
+  DailyVideoUploadStats,
 } from '../types';
 
 export enum OperationType {
@@ -224,12 +225,21 @@ export async function updateUserPostsCountInFirebase(
 
 export async function getReelsFromFirebase(): Promise<ReelItem[]> {
   try {
-    const q = query(collection(db, 'reels'), orderBy('timestamp', 'desc'), limit(50));
-    const querySnapshot = await getDocs(q);
+    let querySnapshot;
+    try {
+      const q = query(collection(db, 'reels'), orderBy('timestamp', 'desc'), limit(50));
+      querySnapshot = await getDocs(q);
+    } catch {
+      querySnapshot = await getDocs(query(collection(db, 'reels'), limit(50)));
+    }
     const results: ReelItem[] = [];
     querySnapshot.forEach((d) => {
-      results.push(d.data() as ReelItem);
+      const reel = normalizeFirebaseReel(d.id, d.data() as Partial<ReelItem>);
+      if (isReelVisible(reel)) {
+        results.push(reel);
+      }
     });
+    results.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
     return results;
   } catch (err) {
     console.warn('Failed to fetch reels from Firebase, returning fallback:', err);
@@ -626,8 +636,10 @@ export function subscribeToCreatorLikesInFirebase(
 
 // ======================== USER PROFILES ========================
 export async function saveUserProfileToFirebase(profile: UserProfile): Promise<void> {
+  if (!profile || profile.isGuest || profile.uid === 'guest_user') return;
   try {
     const docId = profile.uid || profile.username;
+    if (!docId || docId === 'guest_user') return;
     const userRef = doc(db, 'users', docId);
     await setDoc(userRef, { ...profile, updatedAt: Date.now() }, { merge: true });
 
@@ -637,6 +649,41 @@ export async function saveUserProfileToFirebase(profile: UserProfile): Promise<v
     }
   } catch (err) {
     console.error('Failed to save user profile to Firebase:', err);
+  }
+}
+
+export async function saveUserDiamondsToFirebase(
+  profile: UserProfile,
+  diamonds: number
+): Promise<void> {
+  const uid = profile.uid;
+  if (!uid || profile.isGuest || uid === 'guest_user') return;
+  const safeDiamonds = Math.max(0, Math.floor(diamonds));
+  const safeUsername = (profile.username || '').trim() || uid;
+  const now = Date.now();
+  try {
+    await setDoc(
+      doc(db, 'users', uid),
+      {
+        username: safeUsername,
+        diamonds: safeDiamonds,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    if (profile.username && profile.username !== uid) {
+      await setDoc(
+        doc(db, 'users', profile.username),
+        {
+          username: safeUsername,
+          diamonds: safeDiamonds,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+  } catch (err) {
+    console.warn('Failed to save user diamonds to Firebase:', err);
   }
 }
 
@@ -688,9 +735,168 @@ export async function getUserProfileFromFirebase(uidOrUsername: string): Promise
   }
 }
 
+// ======================== DAILY VIDEO UPLOAD QUOTA ========================
+export const DAILY_MAX_VIDEO_UPLOADS = 5;
+export const DAILY_MAX_VIDEO_UPLOAD_MB = 200;
+export const DAILY_MAX_VIDEO_UPLOAD_BYTES = DAILY_MAX_VIDEO_UPLOAD_MB * 1024 * 1024;
+
+export function getTodayLocalDateKey(now: Date = new Date()): string {
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+export function normalizeDailyVideoUploadStats(
+  stats?: DailyVideoUploadStats | null,
+  todayKey: string = getTodayLocalDateKey()
+): DailyVideoUploadStats {
+  if (!stats || stats.date !== todayKey) {
+    return {
+      date: todayKey,
+      count: 0,
+      totalBytes: 0,
+      totalMB: 0,
+    };
+  }
+
+  const safeCount =
+    typeof stats.count === 'number' && Number.isFinite(stats.count)
+      ? Math.max(0, Math.floor(stats.count))
+      : 0;
+  const safeBytes =
+    typeof stats.totalBytes === 'number' && Number.isFinite(stats.totalBytes)
+      ? Math.max(0, stats.totalBytes)
+      : typeof stats.totalMB === 'number' && Number.isFinite(stats.totalMB)
+      ? Math.max(0, Math.round(stats.totalMB * 1024 * 1024))
+      : 0;
+
+  return {
+    date: todayKey,
+    count: safeCount,
+    totalBytes: safeBytes,
+    totalMB: Number((safeBytes / (1024 * 1024)).toFixed(2)),
+  };
+}
+
+export function checkDailyVideoUploadQuota(
+  stats?: DailyVideoUploadStats | null,
+  candidateVideoBytes = 0
+): {
+  allowed: boolean;
+  stats: DailyVideoUploadStats;
+  reason?: 'count_limit' | 'size_limit';
+} {
+  const normalized = normalizeDailyVideoUploadStats(stats);
+  const safeCandidateBytes = Math.max(0, candidateVideoBytes);
+
+  if (normalized.count >= DAILY_MAX_VIDEO_UPLOADS) {
+    return { allowed: false, stats: normalized, reason: 'count_limit' };
+  }
+
+  if (normalized.totalBytes + safeCandidateBytes > DAILY_MAX_VIDEO_UPLOAD_BYTES) {
+    return { allowed: false, stats: normalized, reason: 'size_limit' };
+  }
+
+  return { allowed: true, stats: normalized };
+}
+
+export function getDailyVideoQuotaExceededMessage(isHi: boolean): string {
+  return isHi
+    ? 'आज की अपलोड सीमा पूरी हो गई। कल फिर कोशिश करें।'
+    : "Today's upload limit has been reached. Please try again tomorrow.";
+}
+
+export async function getDailyVideoUploadsFromFirebase(
+  profile: UserProfile
+): Promise<DailyVideoUploadStats> {
+  const todayKey = getTodayLocalDateKey();
+  const uid = profile.uid;
+  if (!uid || profile.isGuest || uid === 'guest_user') {
+    return normalizeDailyVideoUploadStats(null, todayKey);
+  }
+
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<UserProfile>;
+      const normalized = normalizeDailyVideoUploadStats(data.dailyVideoUploads, todayKey);
+      return normalized;
+    }
+  } catch (err) {
+    console.warn('Failed to fetch daily video upload stats from Firebase:', err);
+  }
+
+  return normalizeDailyVideoUploadStats(profile.dailyVideoUploads, todayKey);
+}
+
+export async function recordDailyVideoUploadInFirebase(
+  profile: UserProfile,
+  uploadedVideoBytes: number
+): Promise<DailyVideoUploadStats> {
+  const todayKey = getTodayLocalDateKey();
+  const uid = profile.uid;
+  const safeAddedBytes = Math.max(0, uploadedVideoBytes);
+
+  if (!uid || profile.isGuest || uid === 'guest_user') {
+    return normalizeDailyVideoUploadStats(null, todayKey);
+  }
+
+  let baseStats = normalizeDailyVideoUploadStats(profile.dailyVideoUploads, todayKey);
+
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (snap.exists()) {
+      const data = snap.data() as Partial<UserProfile>;
+      baseStats = normalizeDailyVideoUploadStats(data.dailyVideoUploads, todayKey);
+    }
+  } catch (err) {
+    console.warn('Could not read latest daily upload stats before recording:', err);
+  }
+
+  const nextTotalBytes = baseStats.totalBytes + safeAddedBytes;
+  const nextStats: DailyVideoUploadStats = {
+    date: todayKey,
+    count: baseStats.count + 1,
+    totalBytes: nextTotalBytes,
+    totalMB: Number((nextTotalBytes / (1024 * 1024)).toFixed(2)),
+  };
+
+  const now = Date.now();
+  const safeUsername = (profile.username || '').trim() || uid;
+
+  try {
+    await setDoc(
+      doc(db, 'users', uid),
+      {
+        username: safeUsername,
+        dailyVideoUploads: nextStats,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+
+    if (profile.username && profile.username !== uid) {
+      await setDoc(
+        doc(db, 'users', profile.username),
+        {
+          username: safeUsername,
+          dailyVideoUploads: nextStats,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+  } catch (err) {
+    console.warn('Failed to persist daily video upload stats in Firebase:', err);
+  }
+
+  return nextStats;
+}
+
 export async function updateUserProfileDetailsInFirebase(
   currentProfile: UserProfile,
-  updates: { name: string; username: string; bio: string }
+  updates: { name: string; username: string; bio: string; profileColor?: 'green' | 'pink' }
 ): Promise<{ success: boolean; profile?: UserProfile; error?: string }> {
   const uid = currentProfile.uid;
   if (currentProfile.isGuest || !uid || uid === 'guest_user') {
@@ -759,6 +965,7 @@ export async function updateUserProfileDetailsInFirebase(
       name: cleanName,
       username: cleanUsername,
       bio: cleanBio,
+      profileColor: updates.profileColor || currentProfile.profileColor || 'green',
     };
 
     // Save primary profile document by uid
@@ -2026,12 +2233,15 @@ export async function searchReelsAndUsersInFirebase(
       getDocs(query(collection(db, 'users'), limit(100))),
     ]);
 
-    // Match reels by caption (title)
+    // Match reels by caption (title) or creator username
     const matchedReels: ReelItem[] = [];
     reelsSnap.forEach((d) => {
       const reel = normalizeFirebaseReel(d.id, d.data() as Partial<ReelItem>);
       if (!isReelVisible(reel)) return;
-      if (reel.title.toLowerCase().includes(term)) {
+      if (
+        reel.title.toLowerCase().includes(term) ||
+        reel.user.toLowerCase().includes(term)
+      ) {
         matchedReels.push(reel);
       }
     });

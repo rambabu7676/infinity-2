@@ -40,6 +40,7 @@ export interface TranslationBundle {
     uploadVideo: string;
     uploadShort: string;
     spinWinTitle: string;
+    testDiamondsLabel: string;
     mobile: string;
     full: string;
     switchToFull: string;
@@ -77,6 +78,9 @@ export interface TranslationBundle {
     loginSuccessUser: (username: string) => string;
     googleSuccessMsg: (name: string) => string;
     oneTapGoogleSuccessMsg: (name: string) => string;
+    friendUsernameLabel: string;
+    friendUsernamePlaceholder: string;
+    selfReferralError: string;
   };
   home: {
     accountDeletesIn: (days: number, hours: number, minutes: number) => string;
@@ -98,9 +102,20 @@ export interface TranslationBundle {
     discoverCreatorsBtn: string;
     noVideosTitle: string;
     noVideosDesc: string;
+    createReelBtn: string;
+    explorePlaceholder: string;
+    searchPlaceholder: string;
+    searchingFirebase: string;
+    latestReels: string;
+    resultsFor: (term: string) => string;
+    clearSearch: string;
+    searchNoResultsTitle: string;
+    searchNoResultsDesc: (term: string) => string;
+    noMessages: string;
   };
   profile: {
     diamondsTitle: string;
+    testDiamondsBadgeLabel: string;
     premium: string;
     premiumTitle: string;
     verifiedTitle: string;
@@ -119,9 +134,12 @@ export interface TranslationBundle {
     allLikesTitle: string;
     editProfile: string;
     shareProfile: string;
+    inviteFriends: string;
     postsTab: string;
     savedTab: string;
     highlightLabel: string;
+    addBio: string;
+    newHighlight: string;
     highlights: {
       highlight: string;
       travel: string;
@@ -149,6 +167,9 @@ export interface TranslationBundle {
       usernamePatternError: string;
       usernameMax30Error: string;
       saveError: string;
+      profileColorLabel: string;
+      greenColor: string;
+      pinkColor: string;
     };
     shareModal: {
       title: string;
@@ -163,6 +184,7 @@ export interface TranslationBundle {
       linkCopiedToast: string;
       profileSharedToast: string;
       sharePromoMsg: (username: string, refCode?: string) => string;
+      referralShareMsg: string;
       shareTitle: (username: string) => string;
     };
     allLikesModal: {
@@ -175,14 +197,13 @@ export interface TranslationBundle {
     diamondsSheet: {
       title: string;
       currentDiamonds: string;
-      valueLabel: (rupees: string) => string;
+      comingSoonNote: string;
       luckySpinTitle: string;
       luckySpinSub: string;
       spinNow: string;
       earnReferralTitle: string;
       perFriendBadge: string;
       earnReferralDesc: string;
-      simulateInviteBtn: string;
       copyLinkBtn: string;
       copiedBtn: string;
       closeBtn: string;
@@ -197,7 +218,6 @@ export interface TranslationBundle {
       vipTitle: string;
       vipRule: string;
       vipDesc: string;
-      testInviteBtn: string;
       closeBtn: string;
     };
     vipStatusModal: {
@@ -268,9 +288,8 @@ export interface TranslationBundle {
       resetNote: string;
     };
     diamondsModal: {
-      rule: string;
-      desc: string;
-      note: string;
+      title: string;
+      comingSoonNote: string;
     };
     cloudinaryModal: {
       featuresLabel: string;
@@ -289,27 +308,7 @@ export interface TranslationBundle {
       uploadFailed: string;
     };
     monetizationModal: {
-      policyTitle: string;
-      policyText: string;
-      totalViews: string;
-      rawViews: string;
-      verifiedViews: string;
-      authenticRate: string;
-      filteredViews: string;
-      zeroPayout: string;
-      estPayout: string;
-      rateText: string;
-      shieldTitle: string;
-      rule1Title: string;
-      rule1Desc: string;
-      rule2Title: string;
-      rule2Desc: string;
-      rule3Title: string;
-      rule3Desc: string;
-      rule4Title: string;
-      rule4Desc: string;
-      statusLabel: string;
-      statusValue: string;
+      comingSoonMessage: string;
     };
     feedbackModal: {
       thankYouTitle: string;
@@ -459,6 +458,17 @@ export interface TranslationBundle {
       submitBtn: string;
     };
   };
+  spinModal: {
+    title: string;
+    subtitle: string;
+    balanceLabel: string;
+    spinningBtn: string;
+    actionBtn: string;
+    wonTitle: string;
+    wonMessage: (amount: number) => string;
+    explanationNote: string;
+    collectBtn: (amount: number) => string;
+  };
   toasts: {
     spinWinTitle: string;
     spinWinDesc: (win: number) => string;
@@ -555,7 +565,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       addStory: 'स्टोरी लगाएँ',
       uploadVideo: 'वीडियो डालें',
       uploadShort: 'अपलोड',
-      spinWinTitle: 'स्पिन करें और डायमंड जीतें',
+      spinWinTitle: 'टेस्ट डायमंड',
+      testDiamondsLabel: 'टेस्ट डायमंड',
       mobile: 'मोबाइल',
       full: 'बड़ी स्क्रीन',
       switchToFull: 'बड़ी स्क्रीन पर देखें',
@@ -593,6 +604,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       loginSuccessUser: (username) => `लॉगिन हो गया! स्वागत है @${username}!`,
       googleSuccessMsg: (name) => `Google से लॉगिन हो गया! स्वागत है ${name}!`,
       oneTapGoogleSuccessMsg: (name) => `Google से लॉगिन हो गया! स्वागत है ${name}!`,
+      friendUsernameLabel: 'दोस्त का यूज़रनेम (ज़रूरी नहीं)',
+      friendUsernamePlaceholder: 'दोस्त का यूज़रनेम लिखें',
+      selfReferralError: 'आप अपना ही यूज़रनेम नहीं डाल सकते',
     },
     home: {
       accountDeletesIn: (days, hours, minutes) =>
@@ -613,11 +627,23 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       noFollowedPostsTitle: 'जिन्हें आप फ़ॉलो करते हैं उनकी कोई पोस्ट नहीं है',
       noFollowedPostsDesc: 'उनकी नई रीलें देखने के लिए "आपके लिए" से क्रिएटर्स को फ़ॉलो करें।',
       discoverCreatorsBtn: '"आपके लिए" में क्रिएटर देखें',
-      noVideosTitle: 'अभी कोई वीडियो नहीं है',
-      noVideosDesc: 'नए वीडियो देखने के लिए थोड़ी देर बाद फिर देखें।',
+      noVideosTitle: 'अभी कोई रील नहीं है। पहली रील आप डालें!',
+      noVideosDesc: 'कैमरा खोलकर अपनी पहली रील बनाएँ और सबके साथ शेयर करें।',
+      createReelBtn: 'रील बनाएँ',
+      explorePlaceholder: 'अकाउंट, ऑडियो या रील खोजें...',
+      searchPlaceholder: 'रील, नाम या यूज़रनेम खोजें...',
+      searchingFirebase: 'Firebase से खोज रहे हैं...',
+      latestReels: 'सबसे नई रीलें',
+      resultsFor: (term) => `"${term}" के नतीजे`,
+      clearSearch: 'साफ़ करें',
+      searchNoResultsTitle: 'कुछ नहीं मिला',
+      searchNoResultsDesc: (term) =>
+        `"${term}" से मेल खाती कोई रील या यूज़र नहीं मिला। कोई अन्य शब्द लिखकर देखें।`,
+      noMessages: 'अभी कोई संदेश नहीं है',
     },
     profile: {
-      diamondsTitle: 'डायमंड बैलेंस और इनाम',
+      diamondsTitle: 'टेस्ट डायमंड',
+      testDiamondsBadgeLabel: 'टेस्ट डायमंड',
       premium: 'प्रीमियम',
       premiumTitle: 'प्रीमियम VIP स्टेटस (6 इनवाइट पर)',
       verifiedTitle: 'ब्लू टिक बैच (3 इनवाइट पर)',
@@ -636,9 +662,12 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       allLikesTitle: 'ऑल लाइक्स देखें',
       editProfile: 'प्रोफ़ाइल एडिट करें',
       shareProfile: 'प्रोफ़ाइल शेयर करें',
+      inviteFriends: 'दोस्त बुलाओ',
       postsTab: 'पोस्ट',
       savedTab: 'सेव किए गए',
       highlightLabel: 'हाइलाइट',
+      addBio: 'बायो जोड़ें',
+      newHighlight: 'नया',
       highlights: {
         highlight: 'हाइलाइट',
         travel: 'यात्रा',
@@ -666,6 +695,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         usernamePatternError: 'यूज़रनेम में सिर्फ़ छोटे अंग्रेज़ी अक्षर (a-z), अंक (0-9) और अंडरस्कोर (_) चलेंगे।',
         usernameMax30Error: 'यूज़रनेम 30 अक्षरों से ज़्यादा नहीं हो सकता।',
         saveError: 'प्रोफ़ाइल सेव करने में दिक्कत आई।',
+        profileColorLabel: 'प्रोफ़ाइल का रंग',
+        greenColor: 'हरा',
+        pinkColor: 'गुलाबी',
       },
       shareModal: {
         title: 'प्रोफ़ाइल शेयर करें',
@@ -683,6 +715,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
           `🔥 INFINITY ऐप पर @${username} को फ़ॉलो करें! मज़ेदार शॉर्ट वीडियो, रील्स देखें और इनाम जीतें।${
             refCode ? ` मेरा रेफ़रल कोड: ${refCode}` : ''
           }`,
+        referralShareMsg: 'मैं Infinity पर हूँ, आप भी जुड़िए!',
         shareTitle: (username) => `INFINITY पर @${username}`,
       },
       allLikesModal: {
@@ -693,17 +726,16 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         emptyState: '0 लाइक, अपनी पहली रील डालें',
       },
       diamondsSheet: {
-        title: 'डायमंड बैलेंस और इनाम',
-        currentDiamonds: 'आपके डायमंड',
-        valueLabel: (rupees) => `कीमत: ₹${rupees} (100 💎 = ₹1)`,
-        luckySpinTitle: 'लकी स्पिन और जीतें',
-        luckySpinSub: 'रोज़ पहिया घुमाएँ और 500 तक डायमंड जीतें',
-        spinNow: 'अभी घुमाएँ →',
-        earnReferralTitle: 'दोस्तों को बुलाकर डायमंड पाएँ',
-        perFriendBadge: '+100 💎 / दोस्त',
+        title: 'टेस्ट डायमंड',
+        currentDiamonds: 'आपके टेस्ट डायमंड',
+        comingSoonNote: '💎 असली डायमंड जल्द ही आने वाले हैं! तब तक टेस्ट डायमंड इस्तेमाल करके देखिए और सीखिए।',
+        luckySpinTitle: 'टेस्ट डायमंड',
+        luckySpinSub: '500 तक टेस्ट डायमंड आज़माएँ',
+        spinNow: 'टेस्ट डायमंड →',
+        earnReferralTitle: 'दोस्तों को बुलाकर टेस्ट डायमंड पाएँ',
+        perFriendBadge: '+100 💎 टेस्ट डायमंड',
         earnReferralDesc:
-          'दोस्तों को Infinity पर बुलाएँ। हर दोस्त के जुड़ने पर आपको 100 डायमंड मिलेंगे और ब्लू टिक व प्रीमियम बैज के करीब पहुँचेंगे!',
-        simulateInviteBtn: 'टेस्ट इनवाइट (+1 दोस्त)',
+          'दोस्तों को Infinity पर बुलाएँ। हर दोस्त के जुड़ने पर आपको 100 टेस्ट डायमंड मिलेंगे और ब्लू टिक व प्रीमियम बैज के करीब पहुँचेंगे!',
         copyLinkBtn: 'लिंक कॉपी करें',
         copiedBtn: 'कॉपी हो गया!',
         closeBtn: 'बंद करें',
@@ -720,7 +752,6 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         vipRule: '"6 सफल लॉगिन पर प्रीमियम गोल्डन बैज"',
         vipDesc:
           '6 लोग लॉगिन कर लें, तो 31 दिनों के लिए गोल्डन क्राउन बैज और "गोल्डन लुक" थीम खुल जाएगी।',
-        testInviteBtn: '+ टेस्ट लॉगिन / इनवाइट (+1)',
         closeBtn: 'बंद करें',
       },
       vipStatusModal: {
@@ -743,9 +774,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       privacyPolicy: '🛡️ प्राइवेसी नियम और शर्तें',
       dailyLimits: '📊 रोज़ की सीमा',
       dailyLimitsSub: '200 फ़ॉलो / 100 अनफ़ॉलो',
-      diamondsRules: '💎 टेस्ट डायमंड के नियम',
+      diamondsRules: '💎 टेस्ट डायमंड',
       creatorMonetization: '💰 क्रिएटर कमाई',
-      creatorMonetizationSub: 'नकली व्यू सुरक्षा और कमाई',
+      creatorMonetizationSub: 'मोनेटाइज़ेशन सिस्टम जल्द ही आ रहा है',
       royalGoldenLook: '✨ रॉयल गोल्डन लुक',
       vipBadge: 'VIP',
       goldenActiveSub: 'गोल्डन थीम चालू/बंद स्विच',
@@ -764,9 +795,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       subModalTitles: {
         privacyPolicy: '🛡️ प्राइवेसी नियम और शर्तें',
         dailyLimits: '📊 रोज़ की सुरक्षा सीमा',
-        diamondsRules: '💎 टेस्ट डायमंड के नियम',
+        diamondsRules: '💎 टेस्ट डायमंड',
         cloudinarySettings: '☁️ मीडिया क्लाउड स्टोरेज',
-        creatorMonetization: '💰 क्रिएटर कमाई और सुरक्षा',
+        creatorMonetization: '💰 क्रिएटर कमाई',
         supportFeedback: '💬 मदद और सुझाव भेजें',
       },
       privacyModal: {
@@ -795,9 +826,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         resetNote: 'यह सीमा हर 24 घंटे में फिर से शून्य हो जाती है।',
       },
       diamondsModal: {
-        rule: '100 टेस्ट डायमंड = ₹1 (सिर्फ़ टेस्टिंग के लिए)',
-        desc: 'टेस्ट डायमंड ऐप की एक्टिविटी, स्पिन व्हील और टिप जाँचने के लिए वर्चुअल कॉइन हैं।',
-        note: 'यह टेस्ट डायमंड हैं — अभी इन्हें असली पैसों में नहीं निकाला जा सकता।',
+        title: '💎 टेस्ट डायमंड',
+        comingSoonNote: '💎 असली डायमंड जल्द ही आने वाले हैं! तब तक टेस्ट डायमंड इस्तेमाल करके देखिए और सीखिए।',
       },
       cloudinaryModal: {
         featuresLabel: 'शामिल हिस्से:',
@@ -822,28 +852,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         uploadFailed: 'अपलोड टेस्ट नहीं हो पाया',
       },
       monetizationModal: {
-        policyTitle: 'रील्स कमाई नियम',
-        policyText:
-          '"₹1 प्रति 1000 रील्स व्यूज (जल्द आ रहा है)। केवल असली व्यूज मान्य हैं। नकली या बॉट व्यूज मिलने पर कमाई रद्द हो जाएगी।"',
-        totalViews: 'कुल व्यूज',
-        rawViews: '1.2M कुल व्यूज',
-        verifiedViews: 'असली व्यूज (3s+)',
-        authenticRate: '90% असली',
-        filteredViews: 'नकली / तेज़ स्क्रॉल हटाए',
-        zeroPayout: '0 कमाई जुड़ी',
-        estPayout: 'अनुमानित कमाई',
-        rateText: 'दर: ₹1 / 1,000 व्यूज',
-        shieldTitle: 'बॉट सुरक्षा कवच',
-        rule1Title: '3-सेकंड देखने का नियम:',
-        rule1Desc: '3 सेकंड से कम देखने या तुरंत आगे बढ़ाने पर व्यू नहीं गिना जाएगा।',
-        rule2Title: '24-घंटे नियम:',
-        rule2Desc: 'एक ही फ़ोन से बार-बार लूप में देखने पर नकली व्यू हटा दिए जाएँगे।',
-        rule3Title: 'लॉगिन ज़रूरी:',
-        rule3Desc: 'कमाई पाने के लिए आपका पक्का लॉगिन खाता होना ज़रूरी है।',
-        rule4Title: 'बॉट रोक:',
-        rule4Desc: 'नकली और अपने-आप चलने वाले व्यू तुरंत रोक दिए जाते हैं।',
-        statusLabel: 'स्थिति:',
-        statusValue: 'सुरक्षा कवच चालू है (बीटा)',
+        comingSoonMessage: 'मोनेटाइज़ेशन सिस्टम जल्द ही आ रहा है',
       },
       feedbackModal: {
         thankYouTitle: 'धन्यवाद! आपका संदेश भेज दिया गया है।',
@@ -904,7 +913,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       headerTitle: 'Infinity रील्स',
       muteSound: 'आवाज़ बंद करें',
       unmuteSound: 'आवाज़ चालू करें',
-      spinTitle: 'स्पिन करें और डायमंड जीतें',
+      spinTitle: 'टेस्ट डायमंड',
       autoHiddenLabel: '⚠️ जाँच के लिए रोका गया:',
       autoHiddenDesc: '7 या ज़्यादा रिपोर्ट मिलने के कारण यह वीडियो पब्लिक फ़ीड से छुपाया गया है।',
       loginBtn: 'लॉगिन',
@@ -1005,8 +1014,19 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         submitBtn: 'रिपोर्ट भेजें',
       },
     },
+    spinModal: {
+      title: 'टेस्ट डायमंड',
+      subtitle: 'टेस्ट डायमंड — आज़माएँ और सीखें',
+      balanceLabel: 'टेस्ट डायमंड:',
+      spinningBtn: 'टेस्ट डायमंड चल रहा है...',
+      actionBtn: 'टेस्ट डायमंड चलाएँ',
+      wonTitle: 'टेस्ट डायमंड! 🎉',
+      wonMessage: (amount) => `बधाई हो! आपने 💎 ${amount} टेस्ट डायमंड जीते!`,
+      explanationNote: '💎 असली डायमंड जल्द ही आने वाले हैं! तब तक टेस्ट डायमंड इस्तेमाल करके देखिए और सीखिए।',
+      collectBtn: (amount) => `💎 ${amount} टेस्ट डायमंड लें`,
+    },
     toasts: {
-      spinWinTitle: 'स्पिन और जीत! 🎉',
+      spinWinTitle: 'टेस्ट डायमंड! 🎉',
       spinWinDesc: (win) => `बधाई हो! आपने 💎 ${win} टेस्ट डायमंड जीते!`,
       referralTitle: 'सफल इनवाइट!',
       referralDesc: (count, milestoneNote) =>
@@ -1101,7 +1121,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       addStory: 'Add Story',
       uploadVideo: 'Upload Video',
       uploadShort: 'Upload',
-      spinWinTitle: 'Spin to Win Diamonds',
+      spinWinTitle: 'Test Diamonds',
+      testDiamondsLabel: 'Test Diamonds',
       mobile: 'Mobile',
       full: 'Full',
       switchToFull: 'Switch to Full Width View',
@@ -1139,6 +1160,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       loginSuccessUser: (username) => `Logged in! Welcome @${username}!`,
       googleSuccessMsg: (name) => `Signed in with Google! Welcome ${name}!`,
       oneTapGoogleSuccessMsg: (name) => `One-tap Google sign-in complete! Welcome ${name}!`,
+      friendUsernameLabel: "Friend's username (optional)",
+      friendUsernamePlaceholder: "Enter friend's username",
+      selfReferralError: 'You cannot enter your own username',
     },
     home: {
       accountDeletesIn: (days, hours, minutes) =>
@@ -1160,11 +1184,23 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       noFollowedPostsDesc:
         'Follow creators from the "For You" feed to see their latest reels here.',
       discoverCreatorsBtn: 'Discover Creators on For You',
-      noVideosTitle: 'No videos available',
-      noVideosDesc: 'Check back soon for new content.',
+      noVideosTitle: 'No reels yet. Be the first to post a reel!',
+      noVideosDesc: 'Open the camera to record and share your first reel.',
+      createReelBtn: 'Create Reel',
+      explorePlaceholder: 'Search accounts, audio, reels...',
+      searchPlaceholder: 'Search reels, names, or usernames...',
+      searchingFirebase: 'Searching Firebase...',
+      latestReels: 'Latest Reels',
+      resultsFor: (term) => `Results for "${term}"`,
+      clearSearch: 'Clear',
+      searchNoResultsTitle: 'Nothing found',
+      searchNoResultsDesc: (term) =>
+        `No reels or users matching "${term}". Try another keyword.`,
+      noMessages: 'No messages yet',
     },
     profile: {
-      diamondsTitle: 'Diamonds Balance & Rewards',
+      diamondsTitle: 'Test Diamonds',
+      testDiamondsBadgeLabel: 'Test Diamonds',
       premium: 'Premium',
       premiumTitle: 'Premium VIP Status (6 Invites)',
       verifiedTitle: 'Verified Creator Badge (3 Invites)',
@@ -1183,9 +1219,12 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       allLikesTitle: 'View All Likes',
       editProfile: 'Edit Profile',
       shareProfile: 'Share Profile',
+      inviteFriends: 'Invite Friends',
       postsTab: 'Posts',
       savedTab: 'Saved',
       highlightLabel: 'Highlight',
+      addBio: 'Add bio',
+      newHighlight: 'New',
       highlights: {
         highlight: 'Highlight',
         travel: 'Travel',
@@ -1213,6 +1252,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         usernamePatternError: 'Username can only contain lowercase letters (a-z), digits (0-9), and underscore (_).',
         usernameMax30Error: 'Username cannot exceed 30 characters.',
         saveError: 'Could not save profile changes.',
+        profileColorLabel: 'Profile Color',
+        greenColor: 'Green',
+        pinkColor: 'Pink',
       },
       shareModal: {
         title: 'Share Profile',
@@ -1230,6 +1272,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
           `🔥 Follow @${username} on INFINITY! Watch awesome short videos, reels & win rewards.${
             refCode ? ` My referral code: ${refCode}` : ''
           }`,
+        referralShareMsg: 'I am on Infinity, join too!',
         shareTitle: (username) => `@${username} on INFINITY`,
       },
       allLikesModal: {
@@ -1240,17 +1283,16 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         emptyState: '0 likes yet, upload your first reel',
       },
       diamondsSheet: {
-        title: 'Diamonds Balance & Rewards',
-        currentDiamonds: 'Current Diamonds',
-        valueLabel: (rupees) => `Value: ₹${rupees} (100 💎 = ₹1)`,
-        luckySpinTitle: 'Lucky Spin & Win',
-        luckySpinSub: 'Spin wheel to win up to 500 Diamonds daily',
-        spinNow: 'SPIN NOW →',
-        earnReferralTitle: 'Earn Diamonds via Referrals',
-        perFriendBadge: '+100 💎 / Friend',
+        title: 'Test Diamonds',
+        currentDiamonds: 'Your Test Diamonds',
+        comingSoonNote: '💎 Real diamonds are coming soon! Until then, use test diamonds to try and learn.',
+        luckySpinTitle: 'Test Diamonds',
+        luckySpinSub: 'Try up to 500 Test Diamonds daily',
+        spinNow: 'Test Diamonds →',
+        earnReferralTitle: 'Get Test Diamonds via Referrals',
+        perFriendBadge: '+100 💎 Test Diamonds',
         earnReferralDesc:
-          'Invite friends to join Infinity. Each friend signup gives you 100 Diamonds and counts towards your Blue Tick & Premium badge!',
-        simulateInviteBtn: 'Simulate Invite (+1 Friend)',
+          'Invite friends to join Infinity. Each friend signup gives you 100 Test Diamonds and counts towards your Blue Tick & Premium badge!',
         copyLinkBtn: 'Copy Link',
         copiedBtn: 'Copied!',
         closeBtn: 'Close',
@@ -1267,7 +1309,6 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         vipRule: '"Premium Golden Badge on 6 successful logins"',
         vipDesc:
           'Complete 6 successful mobile logins to unlock the Royal Gold VIP Crown badge and Golden Look switch for 31 days.',
-        testInviteBtn: '+ Test Mobile Login / Invite (+1)',
         closeBtn: 'Close',
       },
       vipStatusModal: {
@@ -1290,9 +1331,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       privacyPolicy: '🛡️ Privacy Policy & Terms',
       dailyLimits: '📊 Daily Limits',
       dailyLimitsSub: '200 Follows / 100 Unfollows',
-      diamondsRules: '💎 Test Diamonds Rules',
+      diamondsRules: '💎 Test Diamonds',
       creatorMonetization: '💰 Creator Monetization',
-      creatorMonetizationSub: 'Anti-Bot Shield & Earnings',
+      creatorMonetizationSub: 'Monetization system is coming soon',
       royalGoldenLook: '✨ Royal Golden Look',
       vipBadge: 'VIP',
       goldenActiveSub: 'Golden UI theme on/off switch',
@@ -1311,9 +1352,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       subModalTitles: {
         privacyPolicy: '🛡️ Privacy Policy & Terms',
         dailyLimits: '📊 Daily Safety Limits',
-        diamondsRules: '💎 Test Diamonds Rules',
+        diamondsRules: '💎 Test Diamonds',
         cloudinarySettings: '☁️ Cloudinary Media Cloud',
-        creatorMonetization: '💰 Creator Monetization & Anti-Bot',
+        creatorMonetization: '💰 Creator Monetization',
         supportFeedback: '💬 Send Feedback & Report',
       },
       privacyModal: {
@@ -1342,9 +1383,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         resetNote: 'Limits reset every 24 hours.',
       },
       diamondsModal: {
-        rule: '100 Test Diamonds = ₹1 (Internal testing rule only)',
-        desc: 'Test Diamonds are virtual tokens used to evaluate creator engagement, wheel mechanics, and tips.',
-        note: 'TEST DIAMONDS — No monetary value. They cannot be withdrawn for real money during beta testing.',
+        title: '💎 Test Diamonds',
+        comingSoonNote: '💎 Real diamonds are coming soon! Until then, use test diamonds to try and learn.',
       },
       cloudinaryModal: {
         featuresLabel: 'Integrated Features:',
@@ -1369,28 +1409,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         uploadFailed: 'Upload test failed',
       },
       monetizationModal: {
-        policyTitle: 'Reels Monetization Policy',
-        policyText:
-          '"₹1 per 1000 Reels Views (Coming Soon). Only original and genuine views count. Bot or fake views will void payout."',
-        totalViews: 'Total All-Time Views',
-        rawViews: '1.2M raw views',
-        verifiedViews: 'Verified Views (3s+)',
-        authenticRate: '90% Authentic',
-        filteredViews: 'Bot / Fast-Scroll Filtered',
-        zeroPayout: '0 payout credited',
-        estPayout: 'Est. Creator Payout',
-        rateText: 'Rate: ₹1 / 1,000 Views',
-        shieldTitle: 'Anti-Bot Shield Protection',
-        rule1Title: '3-Second Watch Rule:',
-        rule1Desc: 'Views under 3 seconds or fast scrolls are not counted.',
-        rule2Title: '24-Hour Device Dedup:',
-        rule2Desc: 'Repeated looping from the same device within 24 hours is filtered out.',
-        rule3Title: 'Verified Creator Auth:',
-        rule3Desc: 'A verified logged-in account is required to receive payouts.',
-        rule4Title: 'AI Bot Neutralizer:',
-        rule4Desc: 'Automated bot traffic is blocked immediately.',
-        statusLabel: 'Status:',
-        statusValue: 'Anti-Bot Shield Active (Beta)',
+        comingSoonMessage: 'Monetization system is coming soon',
       },
       feedbackModal: {
         thankYouTitle: 'Thank you! Your message has been sent.',
@@ -1451,7 +1470,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       headerTitle: 'Infinity Reels',
       muteSound: 'Mute Sound',
       unmuteSound: 'Unmute Sound',
-      spinTitle: 'Spin & Win Diamonds',
+      spinTitle: 'Test Diamonds',
       autoHiddenLabel: '⚠️ Under Review:',
       autoHiddenDesc: 'This video is hidden from public discovery after receiving 7 or more reports.',
       loginBtn: 'Log In',
@@ -1553,8 +1572,19 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         submitBtn: 'Submit Report',
       },
     },
+    spinModal: {
+      title: 'Test Diamonds',
+      subtitle: 'Test Diamonds — Try & Learn Mode',
+      balanceLabel: 'Test Diamonds:',
+      spinningBtn: 'Spinning Test Diamonds...',
+      actionBtn: 'Try Test Diamonds',
+      wonTitle: 'Test Diamonds! 🎉',
+      wonMessage: (amount) => `Congratulations! You won 💎 ${amount} Test Diamonds!`,
+      explanationNote: '💎 Real diamonds are coming soon! Until then, use test diamonds to try and learn.',
+      collectBtn: (amount) => `Collect 💎 ${amount} Test Diamonds`,
+    },
     toasts: {
-      spinWinTitle: 'Spin To Win! 🎉',
+      spinWinTitle: 'Test Diamonds! 🎉',
       spinWinDesc: (win) => `Congratulations! You won 💎 ${win} Test Diamonds!`,
       referralTitle: 'Invite Successful!',
       referralDesc: (count, milestoneNote) =>

@@ -12,14 +12,31 @@ import {
   Timer,
   Image as ImageIcon,
   Loader2,
+  AlertCircle,
+  Lock,
 } from 'lucide-react';
-import { CreateMode, ReelItem } from '../types';
+import { CreateMode, ReelItem, DailyVideoUploadStats } from '../types';
 import { SOUND_TRACKS } from '../data/mockReels';
 import { playClickSound, playShutterSound } from '../utils/audio';
-import { uploadMediaToCloudinary, CloudinaryUploadResult } from '../utils/cloudinary';
+import {
+  uploadMediaToCloudinary,
+  CloudinaryUploadResult,
+  MAX_REEL_DURATION_SECONDS,
+  MAX_VIDEO_SIZE_BYTES,
+  getVideoTooLargeMessage,
+  formatUploadErrorMessage,
+  readVideoDurationSeconds,
+} from '../utils/cloudinary';
+import {
+  DAILY_MAX_VIDEO_UPLOADS,
+  DAILY_MAX_VIDEO_UPLOAD_MB,
+  normalizeDailyVideoUploadStats,
+  checkDailyVideoUploadQuota,
+  getDailyVideoQuotaExceededMessage,
+} from '../firebase/services';
 import { useLanguage } from '../i18n/LanguageContext';
 
-const MAX_RECORDING_SECONDS = 60;
+const MAX_RECORDING_SECONDS = MAX_REEL_DURATION_SECONDS;
 
 type TimerOption = 0 | 3 | 7;
 
@@ -31,6 +48,11 @@ interface CameraCreateViewProps {
   userProfileUsername: string;
   onOpenUploadModal: () => void;
   onRecordingChange?: (isRecording: boolean) => void;
+  isGuest?: boolean;
+  onOpenAuth?: () => void;
+  dailyVideoUploads?: DailyVideoUploadStats;
+  onRefreshDailyVideoUploads?: () => Promise<DailyVideoUploadStats>;
+  onRecordDailyVideoUpload?: (uploadedBytes: number) => Promise<DailyVideoUploadStats | void>;
 }
 
 export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
@@ -39,9 +61,19 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
   onPublishReel,
   userProfileUsername,
   onRecordingChange,
+  isGuest = false,
+  onOpenAuth,
+  dailyVideoUploads,
+  onRefreshDailyVideoUploads,
+  onRecordDailyVideoUpload,
 }) => {
   const { language } = useLanguage();
   const isHi = language === 'hi';
+  const todayStats = normalizeDailyVideoUploadStats(dailyVideoUploads);
+  const todayStatsRef = useRef<DailyVideoUploadStats>(todayStats);
+  todayStatsRef.current = todayStats;
+  const dailyBaseQuota = checkDailyVideoUploadQuota(todayStats, 0);
+  const isDailyVideoQuotaFull = !dailyBaseQuota.allowed;
 
   const [hasCameraAccess, setHasCameraAccess] = useState<boolean | null>(null);
   const [isStartingCamera, setIsStartingCamera] = useState<boolean>(true);
@@ -65,8 +97,12 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
   const [capturedMediaUrl, setCapturedMediaUrl] = useState<string | null>(null);
   const [capturedMediaType, setCapturedMediaType] = useState<'video' | 'image'>('video');
   const [capturedBlob, setCapturedBlob] = useState<Blob | null>(null);
+  const [capturedDuration, setCapturedDuration] = useState<number>(0);
   const [newCaption, setNewCaption] = useState('');
+  const [isCheckingGalleryFile, setIsCheckingGalleryFile] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<number>(0);
+  const [publishError, setPublishError] = useState<string | null>(null);
   const [showLiveNotice, setShowLiveNotice] = useState(false);
 
   const videoPreviewRef = useRef<HTMLVideoElement>(null);
@@ -95,7 +131,13 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     };
   }, [onRecordingChange]);
 
-  const showTempNotice = useCallback((msg: string) => {
+  useEffect(() => {
+    if (!isGuest && onRefreshDailyVideoUploads) {
+      void onRefreshDailyVideoUploads();
+    }
+  }, [isGuest, onRefreshDailyVideoUploads]);
+
+  const showTempNotice = useCallback((msg: string, durationMs = 4000) => {
     setCameraNotice(msg);
     if (noticeTimeoutRef.current) {
       window.clearTimeout(noticeTimeoutRef.current);
@@ -103,7 +145,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     noticeTimeoutRef.current = window.setTimeout(() => {
       setCameraNotice(null);
       noticeTimeoutRef.current = null;
-    }, 2600);
+    }, durationMs);
   }, []);
 
   const revokeCapturedMediaUrl = useCallback((url: string | null) => {
@@ -358,10 +400,18 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
 
       const mimeType = recorder.mimeType || supportedType || 'video/webm';
       const blob = new Blob(chunks, { type: mimeType });
+      if (blob.size > MAX_VIDEO_SIZE_BYTES) {
+        showTempNotice(getVideoTooLargeMessage(isHi));
+        return;
+      }
+      const quotaCheck = checkDailyVideoUploadQuota(todayStatsRef.current, blob.size);
       revokeCapturedMediaUrl(capturedMediaUrlRef.current);
       const url = URL.createObjectURL(blob);
+      setPublishError(quotaCheck.allowed ? null : getDailyVideoQuotaExceededMessage(isHi));
+      setUploadProgress(0);
       setCapturedMediaType('video');
       setCapturedBlob(blob);
+      setCapturedDuration(0);
       setCapturedMediaUrl(url);
     };
 
@@ -489,15 +539,71 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     setCameraFacingMode((prev) => (prev === 'user' ? 'environment' : 'user'));
   };
 
-  const handleGalleryFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleGalleryFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
 
-    playShutterSound();
+    if (isGuest) {
+      showTempNotice(
+        isHi
+          ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+          : 'Guests cannot upload. Please log in first.'
+      );
+      return;
+    }
+
     const isImage = file.type.startsWith('image/');
+    const isVideo = file.type.startsWith('video/');
+
+    if (!isImage && !isVideo) {
+      showTempNotice(
+        isHi
+          ? 'कृपया सही फ़ोटो या वीडियो फ़ाइल चुनें।'
+          : 'Please choose a valid photo or video file.'
+      );
+      return;
+    }
+
+    if (isVideo) {
+      if (file.size > MAX_VIDEO_SIZE_BYTES) {
+        showTempNotice(getVideoTooLargeMessage(isHi));
+        return;
+      }
+
+      const quotaCheck = checkDailyVideoUploadQuota(todayStats, file.size);
+      if (!quotaCheck.allowed) {
+        showTempNotice(getDailyVideoQuotaExceededMessage(isHi));
+        return;
+      }
+
+      setIsCheckingGalleryFile(true);
+      try {
+        const duration = await readVideoDurationSeconds(file);
+        if (Number.isFinite(duration) && duration > MAX_REEL_DURATION_SECONDS + 0.2) {
+          showTempNotice(getVideoTooLargeMessage(isHi));
+          return;
+        }
+        setCapturedDuration(Number.isFinite(duration) ? duration : 0);
+      } catch {
+        showTempNotice(
+          isHi
+            ? 'यह वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया MP4 या WebM वीडियो चुनें।'
+            : 'Could not read this video file. Please select MP4 or WebM.'
+        );
+        return;
+      } finally {
+        setIsCheckingGalleryFile(false);
+      }
+    } else {
+      setCapturedDuration(0);
+    }
+
+    playShutterSound();
     revokeCapturedMediaUrl(capturedMediaUrlRef.current);
     const objectUrl = URL.createObjectURL(file);
+    setPublishError(null);
+    setUploadProgress(0);
     setCapturedMediaType(isImage ? 'image' : 'video');
     setCapturedBlob(file);
     setCapturedMediaUrl(objectUrl);
@@ -518,20 +624,26 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     revokeCapturedMediaUrl(capturedMediaUrl);
     setCapturedMediaUrl(null);
     setCapturedBlob(null);
+    setCapturedDuration(0);
+    setPublishError(null);
+    setUploadProgress(0);
     setRecordingSeconds(0);
   };
 
   const handlePublish = async () => {
     if (!capturedMediaUrl || isPublishing) return;
-    playClickSound();
-    setIsPublishing(true);
 
-    let finalVideoUrl = capturedMediaUrl;
-    let finalPosterUrl =
-      capturedMediaType === 'image'
-        ? capturedMediaUrl
-        : 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600&auto=format&fit=crop&q=80';
-    let cloudinaryData: CloudinaryUploadResult | undefined = undefined;
+    if (isGuest) {
+      setPublishError(
+        isHi
+          ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+          : 'Guests cannot upload. Please log in first.'
+      );
+      return;
+    }
+
+    playClickSound();
+    setPublishError(null);
 
     try {
       const uploadBlob =
@@ -540,11 +652,49 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
           ? await (await fetch(capturedMediaUrl)).blob()
           : null);
 
+      if (
+        capturedMediaType === 'video' &&
+        ((uploadBlob && uploadBlob.size > MAX_VIDEO_SIZE_BYTES) ||
+          capturedDuration > MAX_REEL_DURATION_SECONDS + 0.2 ||
+          recordingSeconds > MAX_REEL_DURATION_SECONDS)
+      ) {
+        setPublishError(getVideoTooLargeMessage(isHi));
+        return;
+      }
+
+      if (capturedMediaType === 'video') {
+        const latestStats = onRefreshDailyVideoUploads
+          ? await onRefreshDailyVideoUploads()
+          : todayStats;
+        const quotaCheck = checkDailyVideoUploadQuota(
+          latestStats,
+          uploadBlob?.size || 0
+        );
+        if (!quotaCheck.allowed) {
+          setPublishError(getDailyVideoQuotaExceededMessage(isHi));
+          return;
+        }
+      }
+
+      setIsPublishing(true);
+      setUploadProgress(0);
+
+      let finalVideoUrl = capturedMediaUrl;
+      let finalPosterUrl =
+        capturedMediaType === 'image'
+          ? capturedMediaUrl
+          : 'https://images.unsplash.com/photo-1518709268805-4e9042af9f23?w=600&auto=format&fit=crop&q=80';
+      let cloudinaryData: CloudinaryUploadResult | undefined = undefined;
+      let uploadedVideoBytes = uploadBlob?.size || 0;
+
       if (uploadBlob) {
         const result = await uploadMediaToCloudinary(uploadBlob, {
           folder: createMode === 'Post' ? 'posts' : 'reels',
           resourceType: capturedMediaType === 'image' ? 'image' : 'video',
           maxDimension: 1080,
+          onProgress: (percent) => {
+            setUploadProgress(percent);
+          },
         });
 
         finalVideoUrl = result.optimizedUrl || result.secureUrl;
@@ -552,49 +702,61 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
           result.thumbnailUrl ||
           (capturedMediaType === 'image' ? result.secureUrl : finalPosterUrl);
         cloudinaryData = result;
+        if (typeof result.bytes === 'number' && result.bytes > 0) {
+          uploadedVideoBytes = result.bytes;
+        }
       }
-    } catch (err) {
-      console.warn('Cloudinary upload fallback:', err);
-      if (capturedMediaType === 'image') {
-        finalPosterUrl = finalVideoUrl;
+
+      setUploadProgress(100);
+
+      // Record daily video upload ONLY when video is uploaded (not photo posts)
+      if (capturedMediaType === 'video' && onRecordDailyVideoUpload) {
+        await onRecordDailyVideoUpload(uploadedVideoBytes);
       }
-    }
 
-    const newReelItem: ReelItem = {
-      id: Date.now().toString(),
-      views: '1',
-      viewsCount: 1,
-      likes: '1',
-      likesCount: 1,
-      comments: '0',
-      shares: '0',
-      title: newCaption.trim() || `${createMode} by @${userProfileUsername} ✨`,
-      user: userProfileUsername,
-      userAvatar:
-        'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
-      isVerified: false,
-      videoUrl: finalVideoUrl,
-      posterUrl: finalPosterUrl,
-      soundTitle: selectedSound.title,
-      category: 'both',
-      isLiked: true,
-      isSaved: false,
-      isFollowing: false,
-      commentsList: [],
-      timestamp: Date.now(),
-      createdAt: 'Just now',
-      cloudinary: cloudinaryData,
-    };
+      const newReelItem: ReelItem = {
+        id: Date.now().toString(),
+        views: '1',
+        viewsCount: 1,
+        likes: '1',
+        likesCount: 1,
+        comments: '0',
+        shares: '0',
+        title: newCaption.trim() || `${createMode} by @${userProfileUsername} ✨`,
+        user: userProfileUsername,
+        userAvatar:
+          'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
+        isVerified: false,
+        videoUrl: finalVideoUrl,
+        posterUrl: finalPosterUrl,
+        soundTitle: selectedSound.title,
+        category: 'both',
+        isLiked: true,
+        isSaved: false,
+        isFollowing: false,
+        commentsList: [],
+        timestamp: Date.now(),
+        createdAt: 'Just now',
+        cloudinary: cloudinaryData,
+      };
 
-    onPublishReel(newReelItem);
-    if (finalVideoUrl !== capturedMediaUrl) {
-      revokeCapturedMediaUrl(capturedMediaUrl);
+      onPublishReel(newReelItem);
+      if (finalVideoUrl !== capturedMediaUrl) {
+        revokeCapturedMediaUrl(capturedMediaUrl);
+      }
+      setCapturedMediaUrl(null);
+      setCapturedBlob(null);
+      setCapturedDuration(0);
+      setNewCaption('');
+      setRecordingSeconds(0);
+      setUploadProgress(0);
+      setIsPublishing(false);
+    } catch (err: unknown) {
+      console.error('Publish upload error:', err);
+      setIsPublishing(false);
+      setUploadProgress(0);
+      setPublishError(formatUploadErrorMessage(err, isHi));
     }
-    setCapturedMediaUrl(null);
-    setCapturedBlob(null);
-    setNewCaption('');
-    setRecordingSeconds(0);
-    setIsPublishing(false);
   };
 
   const getFilterStyle = () => {
@@ -790,10 +952,12 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
           </div>
         )}
 
-        {/* Inline Notice Toast (e.g., 'इस फ़ोन में लाइट उपलब्ध नहीं') */}
+        {/* Inline Notice Toast (e.g., upload limits, guest guard, light unsupported) */}
         {cameraNotice && (
-          <div className="absolute top-4 left-1/2 -translate-x-1/2 z-30 px-4 py-2 rounded-full bg-black/90 border border-white/25 text-white text-xs font-bold shadow-2xl whitespace-nowrap animate-fadeIn">
-            {cameraNotice}
+          <div className="absolute top-4 left-4 right-4 z-30 flex justify-center pointer-events-none">
+            <div className="pointer-events-auto max-w-xs px-4 py-2 rounded-xl bg-black/90 border border-white/25 text-white text-xs font-bold shadow-2xl text-center leading-snug animate-fadeIn">
+              {cameraNotice}
+            </div>
           </div>
         )}
 
@@ -837,30 +1001,58 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
       </div>
 
       {/* Shutter & Controls Section */}
-      <div className="relative z-20 pt-4 pb-2 bg-[#0A0A0D] flex flex-col items-center">
+      <div className="relative z-20 pt-2.5 pb-2 bg-[#0A0A0D] flex flex-col items-center">
+        {/* Compact Daily Video Upload Counter */}
+        {!isGuest && (
+          <div
+            className={`mb-2 px-3 py-1 rounded-full text-[10px] font-semibold border ${
+              isDailyVideoQuotaFull
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                : 'bg-zinc-900/90 border-zinc-800 text-zinc-300'
+            }`}
+          >
+            {isHi
+              ? `आज ${todayStats.count} में से ${DAILY_MAX_VIDEO_UPLOADS} वीडियो हो चुके हैं · ${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB`
+              : `${todayStats.count} of ${DAILY_MAX_VIDEO_UPLOADS} videos uploaded today · ${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB`}
+          </div>
+        )}
+
         {/* Hidden Gallery File Picker for Photos & Videos */}
         <input
           ref={galleryInputRef}
           type="file"
           accept="image/*,video/*"
           className="hidden"
-          onChange={handleGalleryFileSelected}
+          onChange={(e) => void handleGalleryFileSelected(e)}
         />
 
         <div className="relative w-full px-6 flex items-center justify-between mb-3">
           {/* Bottom-Left Small Gallery Button (Photos & Videos) */}
           <button
             type="button"
-            disabled={isBusyCapturing}
+            disabled={isBusyCapturing || isCheckingGalleryFile}
             onClick={() => {
               playClickSound();
+              if (isGuest) {
+                showTempNotice(
+                  isHi
+                    ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+                    : 'Guests cannot upload. Please log in first.'
+                );
+                onOpenAuth?.();
+                return;
+              }
               galleryInputRef.current?.click();
             }}
             className="w-12 h-12 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-white/25 flex flex-col items-center justify-center text-white active:scale-95 transition-all shadow-md disabled:opacity-40"
             title={isHi ? 'गैलरी से फ़ोटो या वीडियो चुनें' : 'Choose photo or video from gallery'}
             aria-label={isHi ? 'गैलरी' : 'Gallery'}
           >
-            <ImageIcon size={18} className="text-white" />
+            {isCheckingGalleryFile ? (
+              <Loader2 size={18} className="text-[#00FF88] animate-spin" />
+            ) : (
+              <ImageIcon size={18} className="text-white" />
+            )}
             <span className="text-[9px] font-bold text-white mt-0.5">
               {isHi ? 'गैलरी' : 'Gallery'}
             </span>
@@ -966,11 +1158,20 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
         <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#121216] border border-zinc-800 rounded-2xl p-5 shadow-2xl flex flex-col gap-4">
             <div className="flex items-center justify-between">
-              <h4 className="text-sm font-bold text-white">
-                {isHi
-                  ? `प्रीव्यू और पब्लिश (${getModeLabel(createMode)})`
-                  : `Preview & Publish ${createMode}`}
-              </h4>
+              <div>
+                <h4 className="text-sm font-bold text-white">
+                  {isHi
+                    ? `प्रीव्यू और पब्लिश (${getModeLabel(createMode)})`
+                    : `Preview & Publish ${createMode}`}
+                </h4>
+                {!isGuest && capturedMediaType === 'video' && (
+                  <p className="text-[10px] text-zinc-400 mt-0.5">
+                    {isHi
+                      ? `आज ${todayStats.count} में से ${DAILY_MAX_VIDEO_UPLOADS} वीडियो हो चुके हैं (${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB)`
+                      : `${todayStats.count} of ${DAILY_MAX_VIDEO_UPLOADS} videos uploaded today (${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB)`}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={isPublishing}
@@ -1006,14 +1207,53 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
             <input
               type="text"
               value={newCaption}
+              disabled={isPublishing}
               onChange={(e) => setNewCaption(e.target.value)}
               placeholder={
                 isHi
                   ? 'कैप्शन लिखें... #Infinity #Trending'
                   : 'Write a caption... #Infinity #Trending'
               }
-              className="w-full px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
+              className="w-full px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88] disabled:opacity-60"
             />
+
+            {/* Guest Block Warning inside Preview */}
+            {isGuest && (
+              <div className="p-2.5 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-center gap-2 text-amber-200">
+                <Lock size={15} className="text-amber-400 shrink-0" />
+                <p className="text-[11px] font-medium flex-1">
+                  {isHi
+                    ? 'गेस्ट अपलोड नहीं कर सकते। कृपया पहले लॉगिन करें।'
+                    : 'Guests cannot upload. Please log in to publish.'}
+                </p>
+              </div>
+            )}
+
+            {/* Inline Upload Failure Error */}
+            {publishError && (
+              <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 flex items-start gap-2 text-red-200">
+                <AlertCircle size={15} className="text-red-400 shrink-0 mt-0.5" />
+                <p className="text-[11px] font-medium leading-snug flex-1">{publishError}</p>
+              </div>
+            )}
+
+            {/* Live Upload Progress Bar */}
+            {isPublishing && (
+              <div className="p-2.5 rounded-xl bg-zinc-900 border border-[#00FF88]/30 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="text-[#00FF88]">
+                    {isHi ? `${uploadProgress}% हो गया` : `${uploadProgress}% uploaded`}
+                  </span>
+                  <span className="text-zinc-400 tabular-nums">{uploadProgress}%</span>
+                </div>
+                <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#00FF88] transition-all duration-200 ease-out"
+                    style={{ width: `${Math.max(4, uploadProgress)}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="flex gap-2">
               <button
@@ -1024,21 +1264,39 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
               >
                 {isHi ? 'दोबारा लें' : 'Retake'}
               </button>
-              <button
-                type="button"
-                disabled={isPublishing}
-                onClick={() => void handlePublish()}
-                className="flex-1 py-2.5 rounded-lg bg-[#00FF88] text-xs font-extrabold text-black hover:bg-[#00e57a] disabled:opacity-60 flex items-center justify-center gap-1.5"
-              >
-                {isPublishing ? (
-                  <>
-                    <Loader2 size={14} className="animate-spin" />
-                    <span>{isHi ? 'अपलोड हो रहा है...' : 'Publishing...'}</span>
-                  </>
-                ) : (
-                  <span>{isHi ? 'पब्लिश करें' : 'Publish Now'}</span>
-                )}
-              </button>
+              {isGuest ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDiscardCaptured();
+                    onOpenAuth?.();
+                  }}
+                  className="flex-1 py-2.5 rounded-lg bg-[#00FF88] text-xs font-extrabold text-black hover:bg-[#00e57a] flex items-center justify-center gap-1.5"
+                >
+                  <Lock size={13} />
+                  <span>{isHi ? 'लॉगिन करें' : 'Login'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isPublishing}
+                  onClick={() => void handlePublish()}
+                  className="flex-1 py-2.5 rounded-lg bg-[#00FF88] text-xs font-extrabold text-black hover:bg-[#00e57a] disabled:opacity-60 flex items-center justify-center gap-1.5"
+                >
+                  {isPublishing ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>
+                        {isHi
+                          ? `${uploadProgress}% हो गया...`
+                          : `Uploading ${uploadProgress}%...`}
+                      </span>
+                    </>
+                  ) : (
+                    <span>{isHi ? 'पब्लिश करें' : 'Publish Now'}</span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -1116,7 +1374,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
             <p className="text-[11px] text-zinc-500 mb-4">
               {isHi
                 ? 'रियल-टाइम गिफ़्ट और चैट के साथ लाइव स्ट्रीमिंग अगले अपडेट में आएगी।'
-                : 'Creator live streaming with real-time gifts, diamond tips, and interactive chat is scheduled in the upcoming milestone!'}
+                : 'Creator live streaming with real-time gifts, test diamond tips, and interactive chat is scheduled in the upcoming milestone!'}
             </p>
             <button
               type="button"

@@ -20,7 +20,8 @@ import {
   Gift,
   Check,
   ExternalLink,
-  Heart
+  Heart,
+  User
 } from 'lucide-react';
 import { FollowListUser, ReelItem, UserProfile } from '../types';
 import { CreatorLikeContentItem } from '../firebase/services';
@@ -28,6 +29,7 @@ import { playClickSound, playWinChime } from '../utils/audio';
 import { compressImageBeforeUpload, uploadMediaToCloudinary } from '../utils/cloudinary';
 import { FollowListModal } from './FollowListModal';
 import { useLanguage } from '../i18n/LanguageContext';
+import { getActiveThemeColorHex } from '../utils/theme';
 
 // Helper to format numbers cleanly with 'K' and 'M' suffixes
 function formatMetricNumber(num: number): string {
@@ -54,13 +56,13 @@ interface ProfileViewProps {
   allReels?: ReelItem[];
   allLikesItems?: CreatorLikeContentItem[];
   onOpenSettings: () => void;
-  onSimulateReferral: () => void;
   onSelectReel: (reel: ReelItem) => void;
   onUpdateProfile: (updated: Partial<UserProfile>) => void;
   onSaveProfileEdit?: (updates: {
     name: string;
     username: string;
     bio: string;
+    profileColor?: 'green' | 'pink';
   }) => Promise<{ success: boolean; error?: string }>;
   onToggleFollow?: (username: string) => void;
   onOpenAuth?: () => void;
@@ -80,7 +82,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   allReels,
   allLikesItems,
   onOpenSettings,
-  onSimulateReferral,
   onSelectReel,
   onUpdateProfile,
   onSaveProfileEdit,
@@ -99,6 +100,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [editName, setEditName] = useState(userProfile.name);
   const [editUsername, setEditUsername] = useState(userProfile.username);
   const [editBio, setEditBio] = useState(userProfile.bio);
+  const [editProfileColor, setEditProfileColor] = useState<'green' | 'pink'>(userProfile.profileColor || 'green');
   const [editError, setEditError] = useState<string | null>(null);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
   const [editGuestAlert, setEditGuestAlert] = useState<string | null>(null);
@@ -115,8 +117,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [copiedProfileLink, setCopiedProfileLink] = useState(false);
 
+  const isGuestProfile = Boolean(
+    userProfile.isGuest || !userProfile.uid || userProfile.uid === 'guest_user'
+  );
+
   const allLikesList = React.useMemo<CreatorLikeContentItem[]>(() => {
-    if (userProfile.isGuest || !userProfile.username) return [];
+    if (isGuestProfile || !userProfile.username) return [];
     if (allLikesItems) {
       return [...allLikesItems].sort((a, b) => {
         if (b.likesCount !== a.likesCount) return b.likesCount - a.likesCount;
@@ -141,7 +147,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         if (b.likesCount !== a.likesCount) return b.likesCount - a.likesCount;
         return (b.timestamp || 0) - (a.timestamp || 0);
       });
-  }, [allLikesItems, allReels, userProfile.isGuest, userProfile.username, t.common.reel]);
+  }, [allLikesItems, allReels, isGuestProfile, userProfile.username, t.common.reel]);
 
   const totalAllLikes = React.useMemo(
     () => allLikesList.reduce((sum, item) => sum + (item.likesCount || 0), 0),
@@ -181,8 +187,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     }
   };
 
-  const realFollowersCount = userProfile.isGuest ? 0 : Math.max(0, userProfile.followers || 0);
-  const realFollowingCount = userProfile.isGuest
+  const realPostsCount = isGuestProfile ? 0 : Math.max(0, userReels.length);
+  const realFollowersCount = isGuestProfile ? 0 : Math.max(0, userProfile.followers || 0);
+  const realFollowingCount = isGuestProfile
     ? 0
     : Math.max(
         0,
@@ -228,6 +235,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           name: cleanName,
           username: cleanUsername,
           bio: cleanBio,
+          profileColor: editProfileColor,
         });
         if (!result.success) {
           setEditError(result.error || t.profile.editModal.saveError);
@@ -244,52 +252,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       name: cleanName,
       username: cleanUsername,
       bio: cleanBio,
+      profileColor: editProfileColor,
     });
     setIsEditingProfile(false);
   };
 
-  // Highlights Data
-  const HIGHLIGHTS = [
-    {
-      id: 'h-main',
-      title: t.profile.highlights.highlight,
-      image: userProfile.avatarUrl || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-sky-400',
-      isFirst: true,
-    },
-    {
-      id: 'h-travel',
-      title: t.profile.highlights.travel,
-      image: 'https://images.unsplash.com/photo-1506744038136-46273834b3fb?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-sky-400',
-    },
-    {
-      id: 'h-food',
-      title: t.profile.highlights.food,
-      image: 'https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-amber-500',
-    },
-    {
-      id: 'h-fitness',
-      title: t.profile.highlights.fitness,
-      image: 'https://images.unsplash.com/photo-1517838277536-f5f99be501cd?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-cyan-400',
-    },
-    {
-      id: 'h-nature',
-      title: t.profile.highlights.nature,
-      image: 'https://images.unsplash.com/photo-1518531933037-91b2f5f229cc?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-emerald-400',
-    },
-    {
-      id: 'h-friends',
-      title: t.profile.highlights.friends,
-      image: 'https://images.unsplash.com/photo-1511632765486-a01980e01a18?w=300&auto=format&fit=crop&q=80',
-      ringClass: 'p-[2px] ring-2 ring-rose-500',
-    },
-  ];
 
-  const currentReels = activeProfileTab === 'saved' ? savedReels : (allReels && allReels.length > 0 ? allReels : userReels);
+
+  const currentReels = isGuestProfile
+    ? []
+    : activeProfileTab === 'saved'
+    ? savedReels
+    : userReels;
 
   return (
     <div className="min-h-full pb-20 select-none bg-black text-white">
@@ -311,21 +285,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       </div>
 
-      {/* ---------------- 1. APP HEADER BAR (💎 1.2K +, Crown+INFINITY, Premium, Verified, ⚙️ Settings) ---------------- */}
+      {/* ---------------- 1. APP HEADER BAR ---------------- */}
       <header className="sticky top-0 z-30 bg-black/95 backdrop-blur-md px-3.5 py-2 border-b border-zinc-900/60 flex items-center justify-between">
-        {/* Left: Diamond Balance Pill (💎 1.2K +) */}
-        <button
-          onClick={() => {
-            playClickSound();
-            setShowDiamondsSheet(true);
-          }}
-          className="flex items-center gap-1.5 bg-[#081524] border border-[#00E5FF]/70 hover:border-[#00E5FF] px-2.5 py-1 rounded-full text-xs font-bold text-white transition-all active:scale-95 shadow-[0_0_10px_rgba(0,229,255,0.25)]"
-          title={t.profile.diamondsTitle}
-        >
-          <span className="text-xs">💎</span>
-          <span className="text-[12px]">{diamonds >= 1000 ? `${(diamonds / 1000).toFixed(1).replace('.0', '')}K` : diamonds}</span>
-          <span className="text-[#00E5FF] text-xs font-black leading-none ml-0.5">+</span>
-        </button>
+        {/* Left: Test Diamonds Pill (only for logged-in users) */}
+        {!isGuestProfile ? (
+          <button
+            onClick={() => {
+              playClickSound();
+              setShowDiamondsSheet(true);
+            }}
+            className="flex items-center gap-1.5 bg-[#081524] border border-[#00E5FF]/70 hover:border-[#00E5FF] px-2.5 py-1 rounded-full text-xs font-bold text-white transition-all active:scale-95 shadow-[0_0_10px_rgba(0,229,255,0.25)]"
+            title={t.profile.diamondsTitle}
+          >
+            <span className="text-xs">💎</span>
+            <span className="text-[12px]">{diamonds >= 1000 ? `${(diamonds / 1000).toFixed(1).replace('.0', '')}K` : diamonds}</span>
+            <span className="text-[10px] text-[#00E5FF] font-semibold">{t.profile.testDiamondsBadgeLabel}</span>
+            <span className="text-[#00E5FF] text-xs font-black leading-none ml-0.5">+</span>
+          </button>
+        ) : (
+          <div className="min-w-[64px]" />
+        )}
 
         {/* Center: Golden Crown + Gradient Infinity Logo + "INFINITY" */}
         <div className="flex flex-col items-center justify-center">
@@ -364,32 +343,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </span>
         </div>
 
-        {/* Right: 👑 Premium pill, 🔵 Verified badge, ⚙️ Settings gear */}
+        {/* Right: 👑 Premium pill (if earned), 🔵 Verified badge (if earned), ⚙️ Settings gear */}
         <div className="flex items-center gap-2">
-          {/* Premium Pill */}
-          <button
-            onClick={() => {
-              playClickSound();
-              setShowMilestoneModal(true);
-            }}
-            className="flex items-center gap-1 bg-[#1A1406] border border-amber-500/70 hover:border-amber-400 px-2 py-0.5 rounded-lg text-[10px] font-bold text-[#FFD700] transition-all active:scale-95 shadow-[0_0_8px_rgba(255,215,0,0.2)]"
-            title={t.profile.premiumTitle}
-          >
-            <Crown size={11} className="fill-[#FFD700] text-[#FFD700]" />
-            <span>{t.profile.premium}</span>
-          </button>
+          {!isGuestProfile && userProfile.isPremium && (
+            <button
+              onClick={() => {
+                playClickSound();
+                setShowMilestoneModal(true);
+              }}
+              className="flex items-center gap-1 bg-[#1A1406] border border-amber-500/70 hover:border-amber-400 px-2 py-0.5 rounded-lg text-[10px] font-bold text-[#FFD700] transition-all active:scale-95 shadow-[0_0_8px_rgba(255,215,0,0.2)]"
+              title={t.profile.premiumTitle}
+            >
+              <Crown size={11} className="fill-[#FFD700] text-[#FFD700]" />
+              <span>{t.profile.premium}</span>
+            </button>
+          )}
 
-          {/* Verified Blue Tick Button */}
-          <button
-            onClick={() => {
-              playClickSound();
-              setShowMilestoneModal(true);
-            }}
-            className="text-[#0095F6] hover:scale-110 transition-transform active:scale-95"
-            title={t.profile.verifiedTitle}
-          >
-            <CheckCircle2 size={18} className="fill-[#0095F6] text-white" />
-          </button>
+          {!isGuestProfile && userProfile.isBlueTick && (
+            <button
+              onClick={() => {
+                playClickSound();
+                setShowMilestoneModal(true);
+              }}
+              className="text-[#0095F6] hover:scale-110 transition-transform active:scale-95"
+              title={t.profile.verifiedTitle}
+            >
+              <CheckCircle2 size={18} className="fill-[#0095F6] text-white" />
+            </button>
+          )}
 
           {/* Settings Icon */}
           <button
@@ -414,27 +395,47 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onChange={handleAvatarFileSelected}
       />
 
-      {/* ---------------- 2. PROFILE HERO (Avatar on Left, Name & Handle on Right) ---------------- */}
-      <div className="px-4 pt-4 pb-2 flex items-center gap-4">
-        {/* Large Avatar with Cyan-Emerald Ring or Royal Gold Ring */}
+      {/* ---------------- 2. PROFILE HERO (Avatar on Left, Name & Handle on Right) with soft green-black gradient fading down to black ---------------- */}
+      <div
+        className="pt-4 pb-4 px-4 flex items-center gap-4 relative"
+        style={{
+          background: `radial-gradient(circle at top left, ${getActiveThemeColorHex(userProfile)}30, transparent 65%), #000`,
+        }}
+      >
+        {/* Large Avatar with Theme Color Ring or Royal Gold Ring */}
         <div
           onClick={() => {
             playClickSound();
+            if (isGuestProfile) {
+              setEditGuestAlert(t.common.pleaseLogin);
+              setTimeout(() => setEditGuestAlert(null), 3500);
+              return;
+            }
             avatarFileInputRef.current?.click();
           }}
           className="relative shrink-0 cursor-pointer group"
           title={t.profile.changePhotoTitle}
         >
-          <div className={`w-20 h-20 rounded-full p-[2.5px] ${
-            userProfile.goldenThemeEnabled
-              ? 'bg-gradient-to-tr from-amber-400 via-[#FFD700] to-yellow-600 shadow-[0_0_18px_rgba(255,215,0,0.45)]'
-              : 'bg-gradient-to-tr from-[#00FF88] via-[#00E5FF] to-[#3B82F6] shadow-[0_0_12px_rgba(0,255,136,0.25)]'
-          } relative overflow-hidden`}>
-            <img
-              src={userProfile.avatarUrl || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80'}
-              alt={userProfile.name}
-              className="w-full h-full rounded-full object-cover border-2 border-black group-hover:scale-105 transition-transform"
-            />
+          <div
+            className="w-20 h-20 rounded-full p-[2.5px] relative overflow-hidden shadow-md"
+            style={{
+              background:
+                !isGuestProfile && userProfile.isPremium && userProfile.goldenThemeEnabled
+                  ? 'linear-gradient(to top right, #fbbf24, #FFD700, #d97706)'
+                  : getActiveThemeColorHex(userProfile),
+            }}
+          >
+            {userProfile.avatarUrl ? (
+              <img
+                src={userProfile.avatarUrl}
+                alt={userProfile.name || userProfile.username}
+                className="w-full h-full rounded-full object-cover border-2 border-black group-hover:scale-105 transition-transform"
+              />
+            ) : (
+              <div className="w-full h-full rounded-full bg-zinc-900 border-2 border-black flex items-center justify-center">
+                <User size={30} className="text-zinc-500" />
+              </div>
+            )}
             {/* Loading spinner overlay while uploading */}
             {isUploadingAvatar && (
               <div className="absolute inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center">
@@ -442,43 +443,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             )}
           </div>
-          {/* Blue '+' Button */}
-          <div className="absolute bottom-0 right-0 w-5 h-5 bg-[#0088FF] text-white rounded-full flex items-center justify-center border-2 border-black font-bold shadow-md group-hover:bg-[#0070d6] group-active:scale-90 transition-all">
-            <Plus size={13} strokeWidth={3} />
-          </div>
+          {/* Blue '+' Button (only for logged-in users) */}
+          {!isGuestProfile && (
+            <div className="absolute bottom-0 right-0 w-5 h-5 bg-[#0095F6] text-white rounded-full flex items-center justify-center border-2 border-black font-bold shadow-md group-hover:bg-[#0070d6] group-active:scale-90 transition-all">
+              <Plus size={13} strokeWidth={3} />
+            </div>
+          )}
         </div>
 
         {/* Name and @username */}
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5">
             <h1 className="text-white font-extrabold text-lg tracking-tight truncate">
-              {userProfile.name || userProfile.username}
+              {isGuestProfile ? t.auth.guestTab : (userProfile.name || userProfile.username)}
             </h1>
-            <CheckCircle2 size={16} className="fill-[#0095F6] text-white shrink-0" />
-            {userProfile.goldenThemeEnabled && (
+            {!isGuestProfile && userProfile.isBlueTick && (
+              <CheckCircle2 size={16} className="fill-[#0095F6] text-white shrink-0" />
+            )}
+            {!isGuestProfile && userProfile.isPremium && userProfile.goldenThemeEnabled && (
               <Crown size={15} className="fill-[#FFD700] text-[#FFD700] shrink-0" />
             )}
           </div>
           <p className="text-zinc-400 text-xs font-medium tracking-tight mt-0.5 truncate">
-            @{userProfile.username}
+            @{isGuestProfile ? 'guest' : userProfile.username}
           </p>
-          {userProfile.email && !userProfile.isGuest ? (
-            <p className="text-[#00FF88] text-[10px] font-mono tracking-tight mt-0.5 truncate flex items-center gap-1">
-              <span className="text-[8px]">●</span> {userProfile.email}
-            </p>
-          ) : (
-            onOpenAuth && (
-              <button
-                onClick={() => {
-                  playClickSound();
-                  onOpenAuth();
-                }}
-                className="text-[#00E5FF] hover:underline text-[10px] font-semibold mt-0.5 inline-block"
-              >
-                {t.profile.loginSignupLink}
-              </button>
-            )
-          )}
         </div>
       </div>
 
@@ -513,7 +501,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           {/* 1. Posts */}
           <div className="flex flex-col items-center px-1">
             <p className="text-white font-black text-sm tracking-tight leading-tight">
-              {formatMetricNumber(userProfile.isGuest ? 0 : Math.max(0, userProfile.postsCount ?? 0))}
+              {formatMetricNumber(realPostsCount)}
             </p>
             <p className="text-zinc-400 text-[10px] font-medium tracking-tight mt-0.5">{t.profile.posts}</p>
           </div>
@@ -571,11 +559,31 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       </div>
 
       {/* ---------------- 4. BIO SECTION ---------------- */}
-      <div className="px-5 pb-3">
-        <p className="text-zinc-200 text-xs font-medium leading-relaxed tracking-wide">
-          {userProfile.bio || 'Dream Big  |  Create  |  Inspire ✨'}
-        </p>
-      </div>
+      {!isGuestProfile && (
+        <div className="px-5 pb-3">
+          {userProfile.bio?.trim() ? (
+            <p className="text-zinc-200 text-xs font-medium leading-relaxed tracking-wide">
+              {userProfile.bio}
+            </p>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                playClickSound();
+                setEditName(userProfile.name || '');
+                setEditUsername(userProfile.username || '');
+                setEditBio(userProfile.bio || '');
+                setEditProfileColor(userProfile.profileColor || 'green');
+                setEditError(null);
+                setIsEditingProfile(true);
+              }}
+              className="text-zinc-500 hover:text-zinc-400 text-xs font-medium tracking-wide italic text-left"
+            >
+              {t.profile.addBio}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Guest Edit Alert */}
       {editGuestAlert && (
@@ -596,8 +604,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
-      {/* ---------------- 5. ACTION BUTTONS (Edit Profile | Share Profile) ---------------- */}
-      <div className="px-4 pb-4 flex gap-3">
+      {/* ---------------- 5. ACTION BUTTONS (Edit Profile | Invite Friends | Share Profile) ---------------- */}
+      <div className="px-4 pb-4 flex gap-2.5">
         {/* Edit Profile Button */}
         <button
           onClick={() => {
@@ -610,13 +618,26 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             setEditName(userProfile.name || '');
             setEditUsername(userProfile.username || '');
             setEditBio(userProfile.bio || '');
+            setEditProfileColor(userProfile.profileColor || 'green');
             setEditError(null);
             setIsEditingProfile(true);
           }}
-          className="flex-1 py-2 px-3 bg-[#0D1520] hover:bg-[#132032] border border-[#00E5FF]/40 hover:border-[#00E5FF] rounded-full text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm"
+          className="flex-1 py-2 px-2 bg-[#0D1520] hover:bg-[#132032] border border-[#00E5FF]/40 hover:border-[#00E5FF] rounded-full text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all shadow-sm"
         >
           <Pen size={13} className="text-white" />
           <span>{t.profile.editProfile}</span>
+        </button>
+
+        {/* Invite Friends Button (दोस्त बुलाओ) */}
+        <button
+          onClick={() => {
+            playClickSound();
+            setShowShareModal(true);
+          }}
+          className="flex-1 py-2 px-2 bg-[#082015] hover:bg-[#0d3020] border border-[#00FF88]/40 hover:border-[#00FF88] rounded-full text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all shadow-sm"
+        >
+          <Gift size={13} className="text-[#00FF88]" />
+          <span>{t.profile.inviteFriends}</span>
         </button>
 
         {/* Share Profile Button */}
@@ -625,7 +646,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             playClickSound();
             setShowShareModal(true);
           }}
-          className="flex-1 py-2 px-3 bg-[#0D1520] hover:bg-[#132032] border border-[#00E5FF]/40 hover:border-[#00E5FF] rounded-full text-white text-xs font-bold flex items-center justify-center gap-2 active:scale-95 transition-all shadow-sm"
+          className="flex-1 py-2 px-2 bg-[#0D1520] hover:bg-[#132032] border border-[#00E5FF]/40 hover:border-[#00E5FF] rounded-full text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all shadow-sm"
         >
           <Share2 size={13} className="text-white" />
           <span>{t.profile.shareProfile}</span>
@@ -667,9 +688,35 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </button>
       </div>
 
-      {/* ---------------- 7. HIGHLIGHTS TRAY (User instructed: "जहां पे your story लिखा हे उसे बदलके highlight कर दो") ---------------- */}
+      {/* ---------------- 7. HIGHLIGHTS TRAY ---------------- */}
       <div className="px-3 pb-4 pt-1 overflow-x-auto no-scrollbar flex items-center gap-3">
-        {HIGHLIGHTS.map((h) => (
+        {!isGuestProfile && (
+          <div
+            onClick={() => {
+              playClickSound();
+              const title = window.prompt(t.profile.newHighlight + ':', 'Highlight');
+              if (!title || !title.trim()) return;
+              const newHighlight = {
+                id: `hl-${Date.now()}`,
+                title: title.trim(),
+                image: userProfile.avatarUrl || '',
+              };
+              onUpdateProfile({
+                highlights: [...(userProfile.highlights || []), newHighlight],
+              });
+            }}
+            className="flex flex-col items-center gap-1 shrink-0 cursor-pointer group"
+          >
+            <div className="relative w-15 h-15 rounded-full p-[2px] bg-zinc-800 border border-zinc-700 flex items-center justify-center group-hover:border-[#00FF88] transition-colors">
+              <Plus size={22} className="text-zinc-400 group-hover:text-[#00FF88]" />
+            </div>
+            <span className="text-[11px] text-zinc-300 font-medium tracking-tight text-center truncate w-16 group-hover:text-white">
+              {t.profile.newHighlight}
+            </span>
+          </div>
+        )}
+
+        {(userProfile.highlights || []).map((h) => (
           <div
             key={h.id}
             onClick={() => {
@@ -677,22 +724,22 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             }}
             className="flex flex-col items-center gap-1 shrink-0 cursor-pointer group"
           >
-            <div className="relative w-15 h-15 rounded-full p-[2px]">
-              <div className={`w-full h-full rounded-full ${h.ringClass} p-[2px]`}>
+            <div
+              className="relative w-15 h-15 rounded-full p-[2px]"
+              style={{ background: getActiveThemeColorHex(userProfile) }}
+            >
+              {h.image ? (
                 <img
                   src={h.image}
                   alt={h.title}
                   className="w-full h-full rounded-full object-cover border border-black"
                 />
-              </div>
-              {/* If it's the first highlight, show blue '+' badge */}
-              {h.isFirst && (
-                <div className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 bg-[#0088FF] text-white rounded-full flex items-center justify-center border-2 border-black font-bold shadow-md">
-                  <Plus size={11} strokeWidth={3} />
+              ) : (
+                <div className="w-full h-full rounded-full bg-zinc-900 border border-black flex items-center justify-center">
+                  <User size={20} className="text-zinc-500" />
                 </div>
               )}
             </div>
-            {/* Exactly as requested: First circle is labeled "Highlight", followed by Travel, Food, Fitness, Nature, Friends */}
             <span className="text-[11px] text-zinc-300 font-medium tracking-tight text-center truncate w-16 group-hover:text-white">
               {h.title}
             </span>
@@ -779,11 +826,17 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   title={t.profile.editModal.changePhoto}
                 >
                   <div className="w-18 h-18 rounded-full p-[2px] bg-gradient-to-tr from-[#00FF88] via-[#00E5FF] to-[#3B82F6] overflow-hidden">
-                    <img
-                      src={userProfile.avatarUrl || 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80'}
-                      alt="Avatar"
-                      className="w-full h-full rounded-full object-cover"
-                    />
+                    {userProfile.avatarUrl ? (
+                      <img
+                        src={userProfile.avatarUrl}
+                        alt="Avatar"
+                        className="w-full h-full rounded-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full rounded-full bg-zinc-900 flex items-center justify-center">
+                        <User size={24} className="text-zinc-500" />
+                      </div>
+                    )}
                   </div>
                   <div className="absolute inset-0 bg-black/40 rounded-full flex items-center justify-center opacity-80 group-hover:opacity-100 transition-opacity">
                     {isUploadingAvatar ? (
@@ -868,6 +921,38 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 />
               </div>
 
+              <div>
+                <label className="text-[11px] font-semibold text-zinc-400 block mb-1">
+                  {t.profile.editModal.profileColorLabel}
+                </label>
+                <div className="flex items-center gap-3 py-1">
+                  <button
+                    type="button"
+                    onClick={() => setEditProfileColor('green')}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all ${
+                      editProfileColor === 'green'
+                        ? 'bg-[#00FF88]/20 border-[#00FF88] text-[#00FF88]'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-[#00FF88]" />
+                    <span>{t.profile.editModal.greenColor}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditProfileColor('pink')}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all ${
+                      editProfileColor === 'pink'
+                        ? 'bg-[#EC4899]/20 border-[#EC4899] text-[#EC4899]'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-[#EC4899]" />
+                    <span>{t.profile.editModal.pinkColor}</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="flex gap-2 pt-2">
                 <button
                   type="submit"
@@ -900,13 +985,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Share Profile Modal (WhatsApp, Facebook, Instagram, Telegram, X & More) */}
       {showShareModal && (() => {
         const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://infinity.app';
-        const profileShareUrl = `${baseUrl}/?creator=${encodeURIComponent(userProfile.username)}${
-          userProfile.referralCode ? `&ref=${encodeURIComponent(userProfile.referralCode)}` : ''
-        }`;
-        const shareMessage = t.profile.shareModal.sharePromoMsg(
-          userProfile.username,
-          userProfile.referralCode
-        );
+        const profileShareUrl = `${baseUrl}/?ref=${encodeURIComponent(userProfile.username)}`;
+        const shareMessage = `${t.profile.shareModal.referralShareMsg}\n${profileShareUrl}`;
         const encodedUrl = encodeURIComponent(profileShareUrl);
         const encodedText = encodeURIComponent(`${shareMessage}\n${profileShareUrl}`);
 
@@ -997,24 +1077,30 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
               {/* Profile Promo Preview Card */}
               <div className="flex items-center gap-3 p-3 rounded-2xl bg-zinc-900/90 border border-zinc-800">
-                <img
-                  src={userProfile.avatarUrl}
-                  alt={userProfile.username}
-                  className="w-11 h-11 rounded-full object-cover ring-2 ring-[#00E5FF]"
-                />
+                {userProfile.avatarUrl ? (
+                  <img
+                    src={userProfile.avatarUrl}
+                    alt={userProfile.username}
+                    className="w-11 h-11 rounded-full object-cover ring-2 ring-[#00E5FF]"
+                  />
+                ) : (
+                  <div className="w-11 h-11 rounded-full bg-zinc-800 flex items-center justify-center ring-2 ring-[#00E5FF]">
+                    <User size={20} className="text-zinc-400" />
+                  </div>
+                )}
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1">
                     <span className="text-xs font-bold text-white truncate">
-                      @{userProfile.username}
+                      @{isGuestProfile ? 'guest' : userProfile.username}
                     </span>
-                    {userProfile.isBlueTick && (
+                    {!isGuestProfile && userProfile.isBlueTick && (
                       <CheckCircle2 size={12} className="text-sky-400 shrink-0" />
                     )}
                   </div>
                   <p className="text-[11px] text-zinc-400 truncate">
-                    {t.profile.shareModal.creatorFollowers(formatMetricNumber(userProfile.followers))}
+                    {t.profile.shareModal.creatorFollowers(formatMetricNumber(realFollowersCount))}
                   </p>
-                  {userProfile.referralCode && (
+                  {!isGuestProfile && userProfile.referralCode && (
                     <span className="inline-block mt-0.5 text-[10px] font-bold text-[#00FF88]">
                       {t.profile.shareModal.inviteCode(userProfile.referralCode)}
                     </span>
@@ -1344,7 +1430,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       )}
 
       {/* ---------------- 10. DIAMONDS WALLET & REWARDS BOTTOM SHEET ---------------- */}
-      {showDiamondsSheet && (
+      {!isGuestProfile && showDiamondsSheet && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-end justify-center animate-fadeIn select-none">
           <div className="w-full max-w-sm bg-[#16181C] border-t border-zinc-800 rounded-t-3xl p-5 shadow-2xl animate-slideUp max-h-[85vh] overflow-y-auto space-y-4">
             {/* Grab handle */}
@@ -1374,8 +1460,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <span>{diamonds.toLocaleString()}</span>
                   <span className="text-xl">💎</span>
                 </p>
-                <p className="text-[11px] text-zinc-400 mt-1">
-                  {t.profile.diamondsSheet.valueLabel((diamonds / 100).toFixed(2))}
+                <p className="text-[11px] text-zinc-300 mt-1.5 leading-relaxed">
+                  {t.profile.diamondsSheet.comingSoonNote}
                 </p>
               </div>
               <div className="w-14 h-14 rounded-2xl bg-[#00E5FF]/10 border border-[#00E5FF]/30 flex items-center justify-center text-3xl">
@@ -1390,11 +1476,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 onClick={() => {
                   playClickSound();
                   setShowDiamondsSheet(false);
-                  if (onOpenSpin) {
-                    onOpenSpin();
-                  } else {
-                    onSimulateReferral();
-                  }
+                  onOpenSpin?.();
                 }}
                 className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-[#FFD700] text-black font-extrabold text-xs flex items-center justify-between active:scale-98 transition-all shadow-[0_0_15px_rgba(255,215,0,0.3)]"
               >
@@ -1422,24 +1504,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 <p className="text-[11px] text-zinc-400 leading-relaxed">
                   {t.profile.diamondsSheet.earnReferralDesc}
                 </p>
-                <div className="flex gap-2 pt-1">
+                <div className="pt-1">
                   <button
                     onClick={() => {
                       playClickSound();
-                      onSimulateReferral();
-                    }}
-                    className="flex-1 py-2 rounded-lg bg-[#00FF88] text-black text-xs font-bold active:scale-95 transition-all shadow-sm"
-                  >
-                    {t.profile.diamondsSheet.simulateInviteBtn}
-                  </button>
-                  <button
-                    onClick={() => {
-                      playClickSound();
-                      navigator.clipboard?.writeText(`https://infinity.app/join?ref=${userProfile.referralCode || 'RAMBABU2025'}`);
+                      const refUrl = userProfile.referralCode
+                        ? `https://infinity.app/join?ref=${encodeURIComponent(userProfile.referralCode)}`
+                        : 'https://infinity.app';
+                      navigator.clipboard?.writeText(refUrl);
                       setCopiedReferral(true);
                       setTimeout(() => setCopiedReferral(false), 2000);
                     }}
-                    className="px-3 py-2 rounded-lg border border-zinc-700 bg-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white flex items-center gap-1.5"
+                    className="w-full py-2.5 rounded-lg border border-zinc-700 bg-zinc-800 text-xs font-semibold text-zinc-200 hover:text-white flex items-center justify-center gap-1.5"
                   >
                     <Copy size={13} />
                     <span>{copiedReferral ? t.profile.diamondsSheet.copiedBtn : t.profile.diamondsSheet.copyLinkBtn}</span>
@@ -1489,7 +1565,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <span className="text-xs font-bold text-white">{t.profile.milestoneModal.blueTickTitle}</span>
                 </div>
                 <span className="text-[10px] font-bold bg-[#0095F6]/20 text-[#0095F6] px-2 py-0.5 rounded-full">
-                  {t.profile.milestoneModal.completedOf(Math.min(userProfile.successfulReferrals || 6, 3), 3)}
+                  {t.profile.milestoneModal.completedOf(Math.min(Math.max(0, userProfile.successfulReferrals || 0), 3), 3)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -1506,7 +1582,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
                 <div
                   className="bg-[#0095F6] h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(((userProfile.successfulReferrals || 6) / 3) * 100, 100)}%` }}
+                  style={{ width: `${Math.min((Math.max(0, userProfile.successfulReferrals || 0) / 3) * 100, 100)}%` }}
                 />
               </div>
             </div>
@@ -1519,7 +1595,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <span className="text-xs font-bold text-white">{t.profile.milestoneModal.vipTitle}</span>
                 </div>
                 <span className="text-[10px] font-bold bg-amber-500/20 text-[#FFD700] px-2 py-0.5 rounded-full">
-                  {t.profile.milestoneModal.completedOf(Math.min(userProfile.successfulReferrals || 6, 6), 6)}
+                  {t.profile.milestoneModal.completedOf(Math.min(Math.max(0, userProfile.successfulReferrals || 0), 6), 6)}
                 </span>
               </div>
               <div className="flex items-center justify-between">
@@ -1536,25 +1612,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
                 <div
                   className="bg-gradient-to-r from-amber-500 to-[#FFD700] h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min(((userProfile.successfulReferrals || 6) / 6) * 100, 100)}%` }}
+                  style={{ width: `${Math.min((Math.max(0, userProfile.successfulReferrals || 0) / 6) * 100, 100)}%` }}
                 />
               </div>
             </div>
 
-            {/* Test Action */}
-            <div className="flex gap-2">
-              <button
-                onClick={() => {
-                  playClickSound();
-                  onSimulateReferral();
-                }}
-                className="flex-1 py-2.5 bg-gradient-to-r from-amber-500 to-[#00E5FF] text-black font-extrabold text-xs rounded-xl active:scale-95 transition-all shadow-md"
-              >
-                {t.profile.milestoneModal.testInviteBtn}
-              </button>
+            <div>
               <button
                 onClick={() => setShowMilestoneModal(false)}
-                className="px-4 py-2.5 bg-zinc-800 text-white text-xs font-bold rounded-xl"
+                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl"
               >
                 {t.profile.milestoneModal.closeBtn}
               </button>
