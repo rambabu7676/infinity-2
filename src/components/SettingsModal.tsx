@@ -25,11 +25,34 @@ import {
   Languages,
   UserPlus,
   User,
+  Award,
+  Copy,
+  Check,
+  Share2,
+  Calendar,
+  Timer,
+  Users,
+  Settings2,
+  Info,
 } from 'lucide-react';
 import { playClickSound, playWinChime } from '../utils/audio';
 import { getCloudinaryConfig, uploadMediaToCloudinary, CloudinaryUploadResult } from '../utils/cloudinary';
 import { saveFeedbackToFirebase } from '../firebase/services';
-import { UserProfile, FeedbackItem, BlockedUserEntry, AppLanguage, FollowRequestItem } from '../types';
+import {
+  claimBadgeRewardTransaction,
+  DEFAULT_REWARDS_CONFIG,
+  isAdminUser,
+  updateRewardsConfigByAdmin,
+} from '../firebase/referralRewardsService';
+import { DAY_MS, getEffectiveBadgeStatus } from '../utils/theme';
+import {
+  UserProfile,
+  FeedbackItem,
+  BlockedUserEntry,
+  AppLanguage,
+  FollowRequestItem,
+  RewardsOfferConfig,
+} from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SUPPORTED_LANGUAGES } from '../i18n/translations';
 
@@ -54,6 +77,12 @@ interface SettingsModalProps {
   onAcceptFollowRequest?: (req: FollowRequestItem) => Promise<void> | void;
   onDeclineFollowRequest?: (req: FollowRequestItem) => Promise<void> | void;
   onLanguageChange?: (lang: AppLanguage) => void;
+  rewardsConfig?: RewardsOfferConfig;
+  serverTimeOffsetMs?: number;
+  onProfileUpdated?: (profile: UserProfile) => void;
+  onRewardsConfigUpdated?: (config: RewardsOfferConfig) => void;
+  initialSubModal?: 'badges-rewards' | null;
+  onShowToast?: (title: string, desc: string) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -77,9 +106,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onAcceptFollowRequest,
   onDeclineFollowRequest,
   onLanguageChange,
+  rewardsConfig = DEFAULT_REWARDS_CONFIG,
+  serverTimeOffsetMs = 0,
+  onProfileUpdated,
+  onRewardsConfigUpdated,
+  initialSubModal = null,
+  onShowToast,
 }) => {
   const { language, setLanguage, t } = useLanguage();
   const [activeSubModal, setActiveSubModal] = useState<
+    | 'badges-rewards'
     | 'privacy-policy'
     | 'daily-limits'
     | 'diamonds-rules'
@@ -89,8 +125,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     | 'account-closure'
     | 'blocked-users'
     | 'follow-requests'
+    | 'about-app'
     | null
-  >(null);
+  >(initialSubModal);
   const [unblockingUsername, setUnblockingUsername] = useState<string | null>(null);
   const [busyRequestUid, setBusyRequestUid] = useState<string | null>(null);
   const [accountClosureStep, setAccountClosureStep] = useState<
@@ -110,6 +147,59 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [feedbackSending, setFeedbackSending] = useState(false);
   const [feedbackSent, setFeedbackSent] = useState(false);
 
+  // Badges & Rewards States
+  const [nowTickMs, setNowTickMs] = useState(() => Date.now());
+  const [claimingBadge, setClaimingBadge] = useState<'blue' | 'premium' | null>(null);
+  const [claimFeedback, setClaimFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [copiedCodeInRewards, setCopiedCodeInRewards] = useState(false);
+
+  // Admin Controls States
+  const [adminOfferName, setAdminOfferName] = useState(rewardsConfig.offerName);
+  const [adminBlueReq, setAdminBlueReq] = useState(String(rewardsConfig.blueBadgeReferralsRequired));
+  const [adminPremiumReq, setAdminPremiumReq] = useState(String(rewardsConfig.premiumBadgeReferralsRequired));
+  const [adminDurationDays, setAdminDurationDays] = useState(String(rewardsConfig.rewardDurationDays));
+  const [adminMaxParticipants, setAdminMaxParticipants] = useState(String(rewardsConfig.maxParticipants));
+  const [adminOfferActive, setAdminOfferActive] = useState(rewardsConfig.isOfferActive);
+  const [adminStartStr, setAdminStartStr] = useState('');
+  const [adminEndStr, setAdminEndStr] = useState('');
+  const [adminSaving, setAdminSaving] = useState(false);
+  const [adminMessage, setAdminMessage] = useState<string | null>(null);
+
+  const toLocalInputDate = (ms: number) => {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+
+  React.useEffect(() => {
+    if (isOpen && initialSubModal) {
+      setActiveSubModal(initialSubModal);
+    }
+    if (!isOpen) {
+      setActiveSubModal(null);
+      setClaimFeedback(null);
+      setAdminMessage(null);
+    }
+  }, [isOpen, initialSubModal]);
+
+  React.useEffect(() => {
+    setAdminOfferName(rewardsConfig.offerName);
+    setAdminBlueReq(String(rewardsConfig.blueBadgeReferralsRequired));
+    setAdminPremiumReq(String(rewardsConfig.premiumBadgeReferralsRequired));
+    setAdminDurationDays(String(rewardsConfig.rewardDurationDays));
+    setAdminMaxParticipants(String(rewardsConfig.maxParticipants));
+    setAdminOfferActive(rewardsConfig.isOfferActive);
+    setAdminStartStr(toLocalInputDate(rewardsConfig.offerStartAt));
+    setAdminEndStr(toLocalInputDate(rewardsConfig.offerEndAt));
+  }, [rewardsConfig]);
+
+  React.useEffect(() => {
+    if (!isOpen || activeSubModal !== 'badges-rewards') return;
+    setNowTickMs(Date.now());
+    const id = window.setInterval(() => setNowTickMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen, activeSubModal]);
+
   // Helper to count words (max 300 words)
   const getWordCount = (str: string) => {
     const trimmed = str.trim();
@@ -120,6 +210,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const isGuestUser = Boolean(
     userProfile?.isGuest || !userProfile?.uid || userProfile?.uid === 'guest_user'
   );
+  const syncedNowMs = nowTickMs + serverTimeOffsetMs;
+  const badgeStatus = getEffectiveBadgeStatus(userProfile, syncedNowMs);
+  const isAdmin = isAdminUser(userProfile);
+
   const hasPendingDeletion = Boolean(
     !isGuestUser &&
       userProfile?.accountStatus === 'pending_deletion' &&
@@ -249,6 +343,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         <div className="space-y-1">
+          {/* Badges & Rewards Option inside Settings */}
+          <div
+            onClick={() => {
+              playClickSound();
+              setClaimFeedback(null);
+              setActiveSubModal('badges-rewards');
+            }}
+            className="flex items-center justify-between p-3 rounded-xl bg-gradient-to-r from-[#00FF88]/10 via-zinc-900 to-zinc-900 border border-[#00FF88]/35 hover:border-[#00FF88] cursor-pointer transition-all mb-1"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <Award size={19} className="text-[#00FF88] shrink-0" />
+              <div className="min-w-0">
+                <span className="text-sm font-bold text-white block truncate">
+                  {t.settings.badgesRewards}
+                </span>
+                <p className="text-[11px] text-zinc-400 truncate">
+                  {t.settings.badgesRewardsSub}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0 ml-2">
+              {badgeStatus.isPremiumActive ? (
+                <span className="text-[10px] font-extrabold bg-[#FFD700]/20 text-[#FFD700] border border-[#FFD700]/40 px-2 py-0.5 rounded-full">
+                  👑 VIP
+                </span>
+              ) : badgeStatus.isBlueActive ? (
+                <span className="text-[10px] font-extrabold bg-[#0095F6]/20 text-[#0095F6] border border-[#0095F6]/40 px-2 py-0.5 rounded-full">
+                  ✓ Blue
+                </span>
+              ) : (
+                <span className="text-[10px] font-extrabold bg-[#00FF88]/15 text-[#00FF88] px-2 py-0.5 rounded-full font-mono">
+                  {Math.max(0, userProfile?.successfulReferrals || 0)}/{rewardsConfig.blueBadgeReferralsRequired}
+                </span>
+              )}
+            </div>
+          </div>
+
           {/* Account Privacy Toggle (Hidden for Guest Users) */}
           {!isGuestUser && (
             <div
@@ -358,14 +489,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           {!isGuestUser && (
             <div
               onClick={() => {
-                if (!(userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)) {
+                if (!badgeStatus.isPremiumActive) {
                   return;
                 }
                 playClickSound();
                 onToggleGoldenTheme?.();
               }}
               className={`flex items-center justify-between p-3 rounded-xl transition-colors ${
-                userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6
+                badgeStatus.isPremiumActive
                   ? 'hover:bg-zinc-800/80 cursor-pointer'
                   : 'opacity-60 cursor-not-allowed'
               }`}
@@ -380,7 +511,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-zinc-400">
-                    {userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6
+                    {badgeStatus.isPremiumActive
                       ? t.settings.goldenActiveSub
                       : t.settings.goldenLockedSub}
                   </p>
@@ -388,14 +519,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
               <div
                 className={`w-10 h-5 rounded-full p-0.5 transition-colors ${
-                  goldenThemeEnabled && (userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)
+                  goldenThemeEnabled && badgeStatus.isPremiumActive
                     ? 'bg-gradient-to-r from-amber-500 to-[#FFD700]'
                     : 'bg-zinc-700'
                 }`}
               >
                 <div
                   className={`w-4 h-4 rounded-full bg-black transition-transform ${
-                    goldenThemeEnabled && (userProfile?.isPremium || (userProfile?.successfulReferrals || 0) >= 6)
+                    goldenThemeEnabled && badgeStatus.isPremiumActive
                       ? 'translate-x-5'
                       : 'translate-x-0'
                   }`}
@@ -459,6 +590,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               )}
             </div>
           )}
+
+          {/* About App */}
+          <div
+            onClick={() => {
+              playClickSound();
+              setActiveSubModal('about-app');
+            }}
+            className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+          >
+            <Info size={18} className="text-zinc-400" />
+            <span className="text-sm text-zinc-200">{t.settings.aboutApp}</span>
+          </div>
 
           {/* Log Out */}
           <div
@@ -1015,7 +1158,657 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       )}
 
-      {activeSubModal && activeSubModal !== 'account-closure' && activeSubModal !== 'blocked-users' && activeSubModal !== 'follow-requests' && (
+      {/* Badges & Rewards Sub-Modal */}
+      {activeSubModal === 'badges-rewards' && (() => {
+        const blueReq = Math.max(1, rewardsConfig.blueBadgeReferralsRequired);
+        const premReq = Math.max(1, rewardsConfig.premiumBadgeReferralsRequired);
+        const rewardDays = Math.max(1, rewardsConfig.rewardDurationDays);
+        const activeReferrals = Math.max(0, userProfile?.successfulReferrals || 0);
+        const lifetimeReferrals = Math.max(
+          activeReferrals,
+          userProfile?.totalLifetimeReferrals || activeReferrals
+        );
+
+        const withinDates =
+          syncedNowMs >= rewardsConfig.offerStartAt && syncedNowMs <= rewardsConfig.offerEndAt;
+        const limitReached = rewardsConfig.currentParticipants >= rewardsConfig.maxParticipants;
+        const offerOperational = Boolean(rewardsConfig.isOfferActive && withinDates);
+
+        const msRemaining = Math.max(0, rewardsConfig.offerEndAt - syncedNowMs);
+        const cdDays = Math.floor(msRemaining / DAY_MS);
+        const cdHours = Math.floor((msRemaining % DAY_MS) / (60 * 60 * 1000));
+        const cdMins = Math.floor((msRemaining % (60 * 60 * 1000)) / (60 * 1000));
+        const cdSecs = Math.floor((msRemaining % (60 * 1000)) / 1000);
+
+        const blueProgressPct = Math.min((activeReferrals / blueReq) * 100, 100);
+        const premProgressPct = Math.min((activeReferrals / premReq) * 100, 100);
+        const participantsPct = Math.min(
+          (rewardsConfig.currentParticipants / Math.max(1, rewardsConfig.maxParticipants)) * 100,
+          100
+        );
+
+        const canClaimBlue =
+          !isGuestUser &&
+          offerOperational &&
+          !limitReached &&
+          activeReferrals >= blueReq &&
+          !badgeStatus.isBlueActive;
+        const canClaimPremium =
+          !isGuestUser &&
+          offerOperational &&
+          !limitReached &&
+          activeReferrals >= premReq &&
+          !badgeStatus.isPremiumActive;
+
+        const formatDateShort = (ts: number | null) => {
+          if (!ts) return '—';
+          return new Date(ts).toLocaleDateString(language === 'en' ? 'en-IN' : 'hi-IN', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+          });
+        };
+
+        const handleClaimBadge = async (type: 'blue' | 'premium') => {
+          if (!userProfile || isGuestUser) {
+            setClaimFeedback({ type: 'error', text: t.settings.badgesRewardsModal.loginToClaim });
+            return;
+          }
+          playClickSound();
+          setClaimingBadge(type);
+          setClaimFeedback(null);
+          try {
+            const res = await claimBadgeRewardTransaction(userProfile, type);
+            if (!res.success || !res.profile) {
+              const errMsg =
+                res.error === 'limit_reached'
+                  ? t.settings.badgesRewardsModal.limitReachedWarning
+                  : res.error === 'offer_inactive'
+                  ? t.settings.badgesRewardsModal.offerEnded
+                  : res.error || t.common.error;
+              setClaimFeedback({ type: 'error', text: errMsg });
+              return;
+            }
+            playWinChime();
+            onProfileUpdated?.(res.profile);
+            const msg =
+              type === 'blue'
+                ? t.settings.badgesRewardsModal.claimSuccessBlue
+                : t.settings.badgesRewardsModal.claimSuccessPremium;
+            setClaimFeedback({ type: 'success', text: msg });
+            onShowToast?.(t.settings.badgesRewards, msg);
+          } finally {
+            setClaimingBadge(null);
+          }
+        };
+
+        const handleCopyCode = async () => {
+          if (!userProfile?.referralCode) return;
+          playClickSound();
+          try {
+            await navigator.clipboard?.writeText(userProfile.referralCode);
+          } catch {
+            // ignore
+          }
+          setCopiedCodeInRewards(true);
+          setTimeout(() => setCopiedCodeInRewards(false), 2000);
+        };
+
+        const handleShareInvite = async () => {
+          playClickSound();
+          const code = userProfile?.referralCode || userProfile?.username || '';
+          const origin = typeof window !== 'undefined' ? window.location.origin : 'https://infinity.app';
+          const shareUrl = `${origin}/?ref=${encodeURIComponent(code)}`;
+          const shareMsg = `${t.profile.shareModal.referralShareMsg}\n${t.profile.shareModal.inviteCode(code)}\n${shareUrl}`;
+          if (typeof navigator !== 'undefined' && navigator.share) {
+            try {
+              await navigator.share({ title: 'Infinity', text: shareMsg, url: shareUrl });
+              return;
+            } catch {
+              // fallback to clipboard
+            }
+          }
+          try {
+            await navigator.clipboard?.writeText(shareMsg);
+            setClaimFeedback({ type: 'success', text: t.profile.shareModal.linkCopiedToast });
+          } catch {
+            // ignore
+          }
+        };
+
+        const handleSaveAdminConfig = async (e: React.FormEvent) => {
+          e.preventDefault();
+          if (!userProfile || !isAdmin) return;
+          playClickSound();
+          setAdminSaving(true);
+          setAdminMessage(null);
+          try {
+            const parsedStart = Date.parse(adminStartStr);
+            const parsedEnd = Date.parse(adminEndStr);
+            const result = await updateRewardsConfigByAdmin(userProfile, {
+              offerName: adminOfferName.trim() || DEFAULT_REWARDS_CONFIG.offerName,
+              blueBadgeReferralsRequired: Math.max(1, parseInt(adminBlueReq, 10) || 3),
+              premiumBadgeReferralsRequired: Math.max(1, parseInt(adminPremiumReq, 10) || 7),
+              rewardDurationDays: Math.max(1, parseInt(adminDurationDays, 10) || 31),
+              maxParticipants: Math.max(1, parseInt(adminMaxParticipants, 10) || 11000),
+              isOfferActive: adminOfferActive,
+              ...(Number.isFinite(parsedStart) ? { offerStartAt: parsedStart } : {}),
+              ...(Number.isFinite(parsedEnd) ? { offerEndAt: parsedEnd } : {}),
+            });
+            if (result.success && result.config) {
+              playWinChime();
+              onRewardsConfigUpdated?.(result.config);
+              setAdminMessage(t.settings.badgesRewardsModal.adminSavedMsg);
+            } else {
+              setAdminMessage(result.error || t.common.error);
+            }
+          } finally {
+            setAdminSaving(false);
+          }
+        };
+
+        return (
+          <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-4">
+            <div className="w-full max-w-md bg-[#121212] border border-zinc-800 rounded-2xl p-4 sm:p-5 shadow-2xl text-white max-h-[90vh] flex flex-col">
+              {/* Header */}
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-800 shrink-0">
+                <div className="flex items-center gap-2">
+                  <Award size={19} className="text-[#00FF88]" />
+                  <h4 className="text-base font-extrabold text-white">
+                    {t.settings.subModalTitles.badgesRewards}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubModal(null)}
+                  className="p-1 text-zinc-400 hover:text-white rounded-full"
+                  aria-label={t.common.close}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 overflow-y-auto space-y-3.5 py-3 pr-0.5 no-scrollbar">
+                {/* 1. 31 Days Special Launch Offer Countdown + 11,000 User Limit */}
+                <div className="p-3.5 rounded-2xl bg-zinc-950 border border-[#00FF88]/35 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Timer size={15} className="text-[#00FF88] shrink-0" />
+                      <span className="text-xs font-extrabold text-white truncate">
+                        {rewardsConfig.offerName || t.settings.badgesRewardsModal.launchOfferBadge}
+                      </span>
+                    </div>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-full shrink-0 ${
+                        offerOperational
+                          ? 'bg-[#00FF88]/20 text-[#00FF88]'
+                          : 'bg-red-500/20 text-red-300'
+                      }`}
+                    >
+                      {!rewardsConfig.isOfferActive
+                        ? t.settings.badgesRewardsModal.offerPaused
+                        : withinDates
+                        ? t.settings.badgesRewardsModal.activeStatus
+                        : t.settings.badgesRewardsModal.offerEnded}
+                    </span>
+                  </div>
+
+                  {/* Live Countdown */}
+                  <div className="grid grid-cols-4 gap-1.5 text-center">
+                    {[
+                      { val: cdDays, label: t.settings.badgesRewardsModal.countdownDays },
+                      { val: cdHours, label: t.settings.badgesRewardsModal.countdownHrs },
+                      { val: cdMins, label: t.settings.badgesRewardsModal.countdownMin },
+                      { val: cdSecs, label: t.settings.badgesRewardsModal.countdownSec },
+                    ].map((box) => (
+                      <div key={box.label} className="p-2 rounded-xl bg-black border border-zinc-800">
+                        <p className="text-base font-black font-mono text-[#00FF88] leading-none">
+                          {String(box.val).padStart(2, '0')}
+                        </p>
+                        <p className="text-[10px] text-zinc-400 mt-1">{box.label}</p>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Participation Cap (11,000 Users) */}
+                  <div className="space-y-1 pt-0.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-zinc-400 flex items-center gap-1">
+                        <Users size={12} className="text-zinc-400" />
+                        <span>{t.settings.badgesRewardsModal.participantsLabel}</span>
+                      </span>
+                      <span className="font-mono font-bold text-white">
+                        {rewardsConfig.currentParticipants.toLocaleString()} /{' '}
+                        {rewardsConfig.maxParticipants.toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#00FF88] rounded-full transition-all"
+                        style={{ width: `${Math.max(participantsPct, rewardsConfig.currentParticipants > 0 ? 2 : 0)}%` }}
+                      />
+                    </div>
+                    {limitReached && (
+                      <p className="text-[11px] font-bold text-red-400">
+                        {t.settings.badgesRewardsModal.limitReachedWarning}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* 2. Referral Code & Progress Summary */}
+                <div className="p-3.5 rounded-2xl bg-zinc-900/90 border border-zinc-800 space-y-3">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="p-2.5 rounded-xl bg-black border border-zinc-800">
+                      <p className="text-[10px] text-zinc-400">
+                        {t.settings.badgesRewardsModal.currentReferralsLabel}
+                      </p>
+                      <p className="text-xl font-black text-[#00FF88] font-mono">
+                        {isGuestUser ? 0 : activeReferrals}
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded-xl bg-black border border-zinc-800">
+                      <p className="text-[10px] text-zinc-400">
+                        {t.settings.badgesRewardsModal.lifetimeReferralsLabel}
+                      </p>
+                      <p className="text-xl font-black text-white font-mono">
+                        {isGuestUser ? 0 : lifetimeReferrals}
+                      </p>
+                    </div>
+                  </div>
+
+                  {!isGuestUser ? (
+                    <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-black border border-zinc-800">
+                      <div className="min-w-0">
+                        <p className="text-[10px] text-zinc-400">
+                          {t.settings.badgesRewardsModal.yourReferralCodeLabel}
+                        </p>
+                        <p className="text-base font-black font-mono tracking-widest text-white">
+                          {userProfile?.referralCode || '------'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={handleCopyCode}
+                          className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1"
+                        >
+                          {copiedCodeInRewards ? <Check size={12} className="text-[#00FF88]" /> : <Copy size={12} />}
+                          <span>
+                            {copiedCodeInRewards
+                              ? t.common.copied
+                              : t.settings.badgesRewardsModal.copyCode}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleShareInvite}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#00FF88] hover:bg-[#00e57a] text-black text-[11px] font-extrabold flex items-center gap-1"
+                        >
+                          <Share2 size={12} />
+                          <span>{t.settings.badgesRewardsModal.shareInvite}</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-2.5 rounded-xl bg-black border border-zinc-800 flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-zinc-300">
+                        {t.settings.badgesRewardsModal.loginToClaim}
+                      </span>
+                      {onOpenAuth && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSubModal(null);
+                            onOpenAuth();
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#00FF88] text-black text-[11px] font-extrabold shrink-0"
+                        >
+                          {t.settings.logIn}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Claim Feedback Alert */}
+                {claimFeedback && (
+                  <div
+                    className={`p-3 rounded-xl border text-xs font-bold flex items-start gap-2 ${
+                      claimFeedback.type === 'success'
+                        ? 'bg-emerald-950/60 border-[#00FF88]/50 text-[#00FF88]'
+                        : 'bg-red-950/60 border-red-500/50 text-red-300'
+                    }`}
+                  >
+                    {claimFeedback.type === 'success' ? (
+                      <CheckCircle2 size={15} className="shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle size={15} className="shrink-0 mt-0.5" />
+                    )}
+                    <span>{claimFeedback.text}</span>
+                  </div>
+                )}
+
+                {/* 3. CARD 1: BLUE BADGE (3 referrals = 31 days) */}
+                <div className="p-4 rounded-2xl bg-zinc-950 border border-[#0095F6]/50 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <CheckCircle2 size={20} className="fill-[#0095F6] text-white shrink-0" />
+                      <div>
+                        <h5 className="text-sm font-extrabold text-white">
+                          {t.settings.badgesRewardsModal.blueBadgeTitle}
+                        </h5>
+                        <p className="text-[11px] text-[#0095F6] font-semibold">
+                          {t.settings.badgesRewardsModal.blueBadgeRequirement(blueReq, rewardDays)}
+                        </p>
+                      </div>
+                    </div>
+                    {badgeStatus.isBlueActive ? (
+                      <span className="text-[10px] font-extrabold bg-[#0095F6]/20 text-[#0095F6] border border-[#0095F6]/40 px-2 py-0.5 rounded-full shrink-0">
+                        {badgeStatus.includedBlueViaPremium
+                          ? t.settings.badgesRewardsModal.includedViaPremiumStatus
+                          : t.settings.badgesRewardsModal.activeStatus}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-mono font-bold text-white">
+                        {Math.min(activeReferrals, blueReq)} / {blueReq}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Progress Bar */}
+                  <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-[#0095F6] rounded-full transition-all duration-500"
+                      style={{ width: `${badgeStatus.isBlueActive ? 100 : blueProgressPct}%` }}
+                    />
+                  </div>
+
+                  {/* Activation Date & Remaining Days */}
+                  {badgeStatus.isBlueActive && (
+                    <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-black border border-[#0095F6]/30 text-[11px]">
+                      <div>
+                        <p className="text-zinc-400 flex items-center gap-1">
+                          <Calendar size={11} />
+                          <span>{t.settings.badgesRewardsModal.activatedOnLabel}</span>
+                        </p>
+                        <p className="font-bold text-white mt-0.5">
+                          {formatDateShort(badgeStatus.blueActivatedAt)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-zinc-400">{t.profile.milestoneModal.validity31Days}</p>
+                        <p className="font-extrabold text-[#0095F6] mt-0.5">
+                          {t.settings.badgesRewardsModal.remainingDaysLabel(badgeStatus.blueRemainingDays)}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    {t.settings.badgesRewardsModal.blueBadgeResetNote}
+                  </p>
+
+                  {!badgeStatus.isBlueActive && (
+                    <button
+                      type="button"
+                      disabled={!canClaimBlue || claimingBadge !== null}
+                      onClick={() => handleClaimBadge('blue')}
+                      className={`w-full py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                        canClaimBlue
+                          ? 'bg-[#00FF88] hover:bg-[#00e57a] text-black active:scale-95'
+                          : 'bg-zinc-800/80 text-zinc-400 cursor-not-allowed'
+                      }`}
+                    >
+                      {claimingBadge === 'blue'
+                        ? t.settings.badgesRewardsModal.claimingBtn
+                        : activeReferrals >= blueReq
+                        ? t.settings.badgesRewardsModal.claimBlueBtn
+                        : t.settings.badgesRewardsModal.needMoreReferrals(
+                            Math.max(0, blueReq - activeReferrals)
+                          )}
+                    </button>
+                  )}
+                </div>
+
+                {/* 4. CARD 2: PREMIUM BADGE (7 referrals = 31 days, includes Blue Badge) */}
+                <div className="p-4 rounded-2xl bg-zinc-950 border border-amber-500/60 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Crown size={20} className="fill-[#FFD700] text-[#FFD700] shrink-0" />
+                      <div>
+                        <h5 className="text-sm font-extrabold text-white">
+                          {t.settings.badgesRewardsModal.premiumBadgeTitle}
+                        </h5>
+                        <p className="text-[11px] text-[#FFD700] font-semibold">
+                          {t.settings.badgesRewardsModal.premiumBadgeRequirement(premReq, rewardDays)}
+                        </p>
+                      </div>
+                    </div>
+                    {badgeStatus.isPremiumActive ? (
+                      <span className="text-[10px] font-extrabold bg-amber-500/20 text-[#FFD700] border border-amber-500/40 px-2 py-0.5 rounded-full shrink-0">
+                        {t.settings.badgesRewardsModal.activeStatus}
+                      </span>
+                    ) : (
+                      <span className="text-xs font-mono font-bold text-white">
+                        {Math.min(activeReferrals, premReq)} / {premReq}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Progress Bar */}
+                  <div className="w-full h-2 bg-zinc-800 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-gradient-to-r from-amber-500 to-[#FFD700] rounded-full transition-all duration-500"
+                      style={{ width: `${badgeStatus.isPremiumActive ? 100 : premProgressPct}%` }}
+                    />
+                  </div>
+
+                  {/* Activation Date & Remaining Days */}
+                  {badgeStatus.isPremiumActive && (
+                    <div className="grid grid-cols-2 gap-2 p-2.5 rounded-xl bg-black border border-amber-500/35 text-[11px]">
+                      <div>
+                        <p className="text-zinc-400 flex items-center gap-1">
+                          <Calendar size={11} />
+                          <span>{t.settings.badgesRewardsModal.activatedOnLabel}</span>
+                        </p>
+                        <p className="font-bold text-white mt-0.5">
+                          {formatDateShort(badgeStatus.premiumActivatedAt)}
+                        </p>
+                      </div>
+                      <div className="text-right">
+                        <p className="text-zinc-400">{t.profile.milestoneModal.validity31Days}</p>
+                        <p className="font-extrabold text-[#FFD700] mt-0.5">
+                          {t.settings.badgesRewardsModal.remainingDaysLabel(
+                            badgeStatus.premiumRemainingDays
+                          )}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="space-y-1 text-[11px]">
+                    <p className="font-bold text-[#00FF88]">
+                      {t.settings.badgesRewardsModal.premiumIncludesBlue}
+                    </p>
+                    <p className="text-zinc-400 leading-relaxed">
+                      {t.settings.badgesRewardsModal.premiumDirectOrPostBlueNote(premReq)}
+                    </p>
+                  </div>
+
+                  {!badgeStatus.isPremiumActive && (
+                    <button
+                      type="button"
+                      disabled={!canClaimPremium || claimingBadge !== null}
+                      onClick={() => handleClaimBadge('premium')}
+                      className={`w-full py-2.5 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 transition-all ${
+                        canClaimPremium
+                          ? 'bg-[#00FF88] hover:bg-[#00e57a] text-black active:scale-95'
+                          : 'bg-zinc-800/80 text-zinc-400 cursor-not-allowed'
+                      }`}
+                    >
+                      {claimingBadge === 'premium'
+                        ? t.settings.badgesRewardsModal.claimingBtn
+                        : activeReferrals >= premReq
+                        ? t.settings.badgesRewardsModal.claimPremiumBtn
+                        : t.settings.badgesRewardsModal.needMoreReferrals(
+                            Math.max(0, premReq - activeReferrals)
+                          )}
+                    </button>
+                  )}
+                </div>
+
+                {/* 5. ADMIN CONTROLS (Strict Email Restriction: sonalisonalsingh7@gmail.com) */}
+                {isAdmin && (
+                  <form
+                    onSubmit={handleSaveAdminConfig}
+                    className="p-4 rounded-2xl bg-zinc-900 border border-zinc-700 space-y-3"
+                  >
+                    <div className="flex items-center gap-2 pb-2 border-b border-zinc-800">
+                      <Settings2 size={16} className="text-[#00FF88]" />
+                      <h5 className="text-xs font-extrabold text-white">
+                        {t.settings.badgesRewardsModal.adminTitle}
+                      </h5>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                        {t.settings.badgesRewardsModal.adminOfferNameLabel}
+                      </label>
+                      <input
+                        type="text"
+                        value={adminOfferName}
+                        onChange={(e) => setAdminOfferName(e.target.value)}
+                        className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminBlueReqLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={adminBlueReq}
+                          onChange={(e) => setAdminBlueReq(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminPremiumReqLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={adminPremiumReq}
+                          onChange={(e) => setAdminPremiumReq(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminDurationDaysLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={adminDurationDays}
+                          onChange={(e) => setAdminDurationDays(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminMaxParticipantsLabel}
+                        </label>
+                        <input
+                          type="number"
+                          min={1}
+                          value={adminMaxParticipants}
+                          onChange={(e) => setAdminMaxParticipants(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2">
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminOfferStartLabel}
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={adminStartStr}
+                          onChange={(e) => setAdminStartStr(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-semibold text-zinc-400 block mb-1">
+                          {t.settings.badgesRewardsModal.adminOfferEndLabel}
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={adminEndStr}
+                          onChange={(e) => setAdminEndStr(e.target.value)}
+                          className="w-full px-3 py-1.5 rounded-lg bg-black border border-zinc-800 text-xs text-white focus:outline-none focus:border-[#00FF88]"
+                        />
+                      </div>
+                    </div>
+
+                    <label className="flex items-center justify-between p-2.5 rounded-xl bg-black border border-zinc-800 cursor-pointer">
+                      <span className="text-xs font-bold text-white">
+                        {t.settings.badgesRewardsModal.adminOfferActiveLabel}
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={adminOfferActive}
+                        onChange={(e) => setAdminOfferActive(e.target.checked)}
+                        className="accent-[#00FF88] w-4 h-4"
+                      />
+                    </label>
+
+                    {adminMessage && (
+                      <p className="text-[11px] font-bold text-[#00FF88]">{adminMessage}</p>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={adminSaving}
+                      className="w-full py-2 rounded-xl bg-[#00FF88] hover:bg-[#00e57a] text-black text-xs font-extrabold disabled:opacity-50"
+                    >
+                      {adminSaving
+                        ? t.settings.badgesRewardsModal.adminSavingBtn
+                        : t.settings.badgesRewardsModal.adminSaveBtn}
+                    </button>
+                  </form>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveSubModal(null)}
+                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl mt-2 shrink-0"
+              >
+                {t.common.close}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeSubModal &&
+        activeSubModal !== 'badges-rewards' &&
+        activeSubModal !== 'account-closure' &&
+        activeSubModal !== 'blocked-users' &&
+        activeSubModal !== 'follow-requests' && (
         <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#1A1A1A] border border-zinc-800 rounded-2xl p-5 space-y-3 shadow-2xl">
             <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
@@ -1026,6 +1819,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {activeSubModal === 'cloudinary-settings' && t.settings.subModalTitles.cloudinarySettings}
                 {activeSubModal === 'creator-monetization' && t.settings.subModalTitles.creatorMonetization}
                 {activeSubModal === 'support-feedback' && t.settings.subModalTitles.supportFeedback}
+                {activeSubModal === 'about-app' && t.settings.subModalTitles.aboutApp}
               </h4>
               <button
                 onClick={() => setActiveSubModal(null)}
@@ -1218,6 +2012,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 <p className="text-sm font-bold text-white leading-relaxed">
                   {t.settings.monetizationModal.comingSoonMessage}
                 </p>
+              </div>
+            )}
+
+            {activeSubModal === 'about-app' && (
+              <div className="p-4 bg-zinc-900/90 border border-zinc-800 rounded-2xl text-xs text-zinc-200 leading-relaxed">
+                <p>{t.settings.aboutAppModal.uploadRules}</p>
               </div>
             )}
 

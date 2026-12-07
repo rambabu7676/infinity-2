@@ -14,8 +14,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
 // Initialize Firebase App
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-// Initialize Firestore with auto-detect long polling so fast WebChannel streaming works
-// natively and falls back cleanly behind buffering proxies without forced 8s timeout cycling.
+// Initialize Firestore with forced long-polling so proxied/iframe browsers connect
+// immediately via XHR long-polling without a 10-second WebChannel stream stall.
 function createFirestoreInstance(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
   try {
@@ -23,7 +23,7 @@ function createFirestoreInstance(): Firestore {
       return initializeFirestore(
         app,
         {
-          experimentalAutoDetectLongPolling: true,
+          experimentalForceLongPolling: true,
           ignoreUndefinedProperties: true,
         },
         databaseId

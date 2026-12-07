@@ -2,7 +2,6 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Camera,
   RotateCcw,
-  Sparkles,
   Music,
   Check,
   X,
@@ -72,8 +71,6 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
   const todayStats = normalizeDailyVideoUploadStats(dailyVideoUploads);
   const todayStatsRef = useRef<DailyVideoUploadStats>(todayStats);
   todayStatsRef.current = todayStats;
-  const dailyBaseQuota = checkDailyVideoUploadQuota(todayStats, 0);
-  const isDailyVideoQuotaFull = !dailyBaseQuota.allowed;
 
   const [hasCameraAccess, setHasCameraAccess] = useState<boolean | null>(null);
   const [isStartingCamera, setIsStartingCamera] = useState<boolean>(true);
@@ -407,7 +404,11 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
       const quotaCheck = checkDailyVideoUploadQuota(todayStatsRef.current, blob.size);
       revokeCapturedMediaUrl(capturedMediaUrlRef.current);
       const url = URL.createObjectURL(blob);
-      setPublishError(quotaCheck.allowed ? null : getDailyVideoQuotaExceededMessage(isHi));
+      setPublishError(
+        quotaCheck.allowed
+          ? null
+          : getDailyVideoQuotaExceededMessage(isHi, quotaCheck.reason, quotaCheck.stats, blob.size)
+      );
       setUploadProgress(0);
       setCapturedMediaType('video');
       setCapturedBlob(blob);
@@ -477,6 +478,17 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     if (!hasCameraAccess || !streamRef.current) {
       void startCamera(cameraFacingMode);
       return;
+    }
+
+    if (!isGuest) {
+      const baseQuota = checkDailyVideoUploadQuota(todayStatsRef.current, 0);
+      if (!baseQuota.allowed) {
+        showTempNotice(
+          getDailyVideoQuotaExceededMessage(isHi, baseQuota.reason, baseQuota.stats),
+          5500
+        );
+        return;
+      }
     }
 
     if (timerOption > 0) {
@@ -571,14 +583,29 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
         return;
       }
 
-      const quotaCheck = checkDailyVideoUploadQuota(todayStats, file.size);
+      const quotaCheck = checkDailyVideoUploadQuota(todayStatsRef.current, file.size);
       if (!quotaCheck.allowed) {
-        showTempNotice(getDailyVideoQuotaExceededMessage(isHi));
+        showTempNotice(
+          getDailyVideoQuotaExceededMessage(isHi, quotaCheck.reason, quotaCheck.stats, file.size),
+          5500
+        );
         return;
       }
 
       setIsCheckingGalleryFile(true);
       try {
+        const latestStats = onRefreshDailyVideoUploads
+          ? await onRefreshDailyVideoUploads()
+          : todayStatsRef.current;
+        const freshQuota = checkDailyVideoUploadQuota(latestStats, file.size);
+        if (!freshQuota.allowed) {
+          showTempNotice(
+            getDailyVideoQuotaExceededMessage(isHi, freshQuota.reason, freshQuota.stats, file.size),
+            5500
+          );
+          return;
+        }
+
         const duration = await readVideoDurationSeconds(file);
         if (Number.isFinite(duration) && duration > MAX_REEL_DURATION_SECONDS + 0.2) {
           showTempNotice(getVideoTooLargeMessage(isHi));
@@ -671,7 +698,14 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
           uploadBlob?.size || 0
         );
         if (!quotaCheck.allowed) {
-          setPublishError(getDailyVideoQuotaExceededMessage(isHi));
+          setPublishError(
+            getDailyVideoQuotaExceededMessage(
+              isHi,
+              quotaCheck.reason,
+              quotaCheck.stats,
+              uploadBlob?.size || 0
+            )
+          );
           return;
         }
       }
@@ -806,19 +840,8 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     <div className="relative w-full h-full bg-[#0A0A0D] flex flex-col justify-between overflow-hidden select-none">
       {/* Top Bar inside Camera */}
       <div className="relative z-20 flex items-center justify-between gap-2 px-3 pt-4 pb-2 bg-gradient-to-b from-black/80 to-transparent">
-        {/* Left: Flip Camera + Torch / Flash */}
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleFlipCamera}
-            disabled={isBusyCapturing}
-            className="w-10 h-10 rounded-full bg-black/65 border border-white/20 text-white flex items-center justify-center hover:bg-black/85 active:scale-95 transition-all disabled:opacity-40"
-            title={isHi ? 'कैमरा बदलें' : 'Flip camera'}
-            aria-label={isHi ? 'कैमरा बदलें' : 'Flip camera'}
-          >
-            <RotateCcw size={18} />
-          </button>
-
+        {/* Left: Torch / Flash */}
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             onClick={handleToggleTorch}
@@ -838,7 +861,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
 
         {/* Center: Sound Picker OR Active Recording Clock */}
         {isRecording ? (
-          <div className="px-4 py-1.5 rounded-full bg-black/80 border border-[#00FF88] text-white font-mono text-xs font-bold tracking-wider flex items-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.3)]">
+          <div className="px-4 py-1.5 rounded-full bg-black/80 border border-[#00FF88] text-white font-mono text-xs font-bold tracking-wider flex items-center gap-2 shadow-[0_0_15px_rgba(0,255,136,0.3)] shrink-0">
             <span className="w-2.5 h-2.5 rounded-full bg-[#00FF88] animate-pulse" />
             <span className="text-[#00FF88]">{formatSeconds(recordingSeconds)}</span>
             <span className="text-white/50">/</span>
@@ -851,20 +874,20 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
               playClickSound();
               setShowSoundModal(true);
             }}
-            className="px-3.5 py-2 rounded-full bg-black/65 backdrop-blur-md text-white text-xs font-bold flex items-center gap-1.5 border border-white/20 hover:border-white/40 active:scale-95 transition-all max-w-[155px]"
+            className="min-w-0 px-3.5 py-2 rounded-full bg-black/65 backdrop-blur-md text-white text-xs font-bold flex items-center gap-1.5 border border-white/20 hover:border-white/40 active:scale-95 transition-all max-w-[155px]"
           >
             <Music size={13} className="text-[#00FF88] shrink-0" />
             <span className="truncate">{selectedSound.title}</span>
           </button>
         )}
 
-        {/* Right: Timer Toggle (बंद / 3 सेकंड / 7 सेकंड) + Filter */}
-        <div className="flex items-center gap-2">
+        {/* Right: Timer Toggle (बंद / 3 सेकंड / 7 सेकंड) */}
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             onClick={handleCycleTimer}
             disabled={isBusyCapturing}
-            className={`h-10 px-2.5 rounded-full border text-[11px] font-bold flex items-center gap-1 active:scale-95 transition-all disabled:opacity-50 ${
+            className={`h-10 px-2.5 rounded-full border text-[11px] font-bold flex items-center gap-1 whitespace-nowrap active:scale-95 transition-all disabled:opacity-50 ${
               timerOption > 0
                 ? 'bg-[#00FF88]/20 border-[#00FF88] text-[#00FF88] shadow-[0_0_12px_rgba(0,255,136,0.3)]'
                 : 'bg-black/65 border-white/20 text-white hover:bg-black/85'
@@ -874,30 +897,6 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
           >
             <Timer size={15} />
             <span>{formatTimerLabel(timerOption)}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              playClickSound();
-              const filters: ('normal' | 'cyberpunk' | 'warm' | 'vintage')[] = [
-                'normal',
-                'cyberpunk',
-                'warm',
-                'vintage',
-              ];
-              const nextIdx = (filters.indexOf(activeFilter) + 1) % filters.length;
-              setActiveFilter(filters[nextIdx]);
-            }}
-            className={`w-10 h-10 rounded-full border flex items-center justify-center active:scale-95 transition-all ${
-              activeFilter !== 'normal'
-                ? 'bg-[#00FF88]/20 border-[#00FF88] text-[#00FF88]'
-                : 'bg-black/65 border-white/20 text-white hover:bg-black/85'
-            }`}
-            title={`Filter: ${activeFilter}`}
-            aria-label={`Filter: ${activeFilter}`}
-          >
-            <Sparkles size={17} />
           </button>
         </div>
       </div>
@@ -955,7 +954,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
         {/* Inline Notice Toast (e.g., upload limits, guest guard, light unsupported) */}
         {cameraNotice && (
           <div className="absolute top-4 left-4 right-4 z-30 flex justify-center pointer-events-none">
-            <div className="pointer-events-auto max-w-xs px-4 py-2 rounded-xl bg-black/90 border border-white/25 text-white text-xs font-bold shadow-2xl text-center leading-snug animate-fadeIn">
+            <div className="pointer-events-auto max-w-sm px-4 py-2 rounded-xl bg-black/90 border border-white/25 text-white text-xs font-bold shadow-2xl text-center leading-snug animate-fadeIn">
               {cameraNotice}
             </div>
           </div>
@@ -1002,21 +1001,6 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
 
       {/* Shutter & Controls Section */}
       <div className="relative z-20 pt-2.5 pb-2 bg-[#0A0A0D] flex flex-col items-center">
-        {/* Compact Daily Video Upload Counter */}
-        {!isGuest && (
-          <div
-            className={`mb-2 px-3 py-1 rounded-full text-[10px] font-semibold border ${
-              isDailyVideoQuotaFull
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
-                : 'bg-zinc-900/90 border-zinc-800 text-zinc-300'
-            }`}
-          >
-            {isHi
-              ? `आज ${todayStats.count} में से ${DAILY_MAX_VIDEO_UPLOADS} वीडियो हो चुके हैं · ${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB`
-              : `${todayStats.count} of ${DAILY_MAX_VIDEO_UPLOADS} videos uploaded today · ${todayStats.totalMB.toFixed(1)}/${DAILY_MAX_VIDEO_UPLOAD_MB} MB`}
-          </div>
-        )}
-
         {/* Hidden Gallery File Picker for Photos & Videos */}
         <input
           ref={galleryInputRef}

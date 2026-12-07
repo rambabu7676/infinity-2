@@ -30,7 +30,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const [floatingEmojis, setFloatingEmojis] = useState<{ id: number; emoji: string; x: number }[]>([]);
   const [sentNotice, setSentNotice] = useState(false);
 
-  const SLIDE_DURATION = 5000; // 5 seconds per slide
+  const SLIDE_DURATION = 5000; // 5 seconds default per slide
   const timerRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(Date.now());
   const elapsedBeforePauseRef = useRef<number>(0);
@@ -44,6 +44,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const activeStory = stories[currentStoryIdx];
   const activeSlide = activeStory?.slides[currentSlideIdx];
+  const activeSlideDurationMs =
+    activeSlide?.mediaType === 'video' &&
+    typeof activeSlide.duration === 'number' &&
+    activeSlide.duration > 5
+      ? Math.min(60, activeSlide.duration) * 1000
+      : SLIDE_DURATION;
 
   // Clamp slide index if slides list shrinks (e.g., after deleting a slide)
   useEffect(() => {
@@ -75,7 +81,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
     const updateProgress = () => {
       const elapsed = Date.now() - startTimeRef.current;
-      const currentProgress = Math.min((elapsed / SLIDE_DURATION) * 100, 100);
+      const currentProgress = Math.min((elapsed / activeSlideDurationMs) * 100, 100);
       setProgress(currentProgress);
 
       if (currentProgress >= 100) {
@@ -90,7 +96,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     return () => {
       if (timerRef.current) cancelAnimationFrame(timerRef.current);
     };
-  }, [isOpen, currentStoryIdx, currentSlideIdx, isPaused]);
+  }, [isOpen, currentStoryIdx, currentSlideIdx, isPaused, activeSlideDurationMs]);
 
   if (!isOpen || !activeStory || !activeSlide) return null;
 
@@ -139,7 +145,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const handleHoldStart = () => {
     setIsPaused(true);
-    elapsedBeforePauseRef.current = (progress / 100) * SLIDE_DURATION;
+    elapsedBeforePauseRef.current = (progress / 100) * activeSlideDurationMs;
     if (timerRef.current) cancelAnimationFrame(timerRef.current);
   };
 
@@ -189,6 +195,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           {activeSlide.mediaType === 'video' ? (
             activeSlide.mediaUrl ? (
               <video
+                key={activeSlide.id}
                 src={activeSlide.mediaUrl}
                 autoPlay
                 muted

@@ -93,6 +93,7 @@ export interface UserProfile {
   goldenThemeEnabled?: boolean; // On/Off switch for golden profile theme
   referralCode: string;
   successfulReferrals: number;
+  totalLifetimeReferrals?: number;
   dailyFollows: number;
   avatarUrl: string;
   bio: string;
@@ -110,8 +111,49 @@ export interface UserProfile {
   preferredLanguage?: AppLanguage;
   dailyVideoUploads?: DailyVideoUploadStats;
   referredBy?: string;
+  referredByCode?: string;
+  blueBadgeActivatedAt?: number | null;
+  blueBadgeExpiresAt?: number | null;
+  premiumActivatedAt?: number | null;
+  premiumBadgeExpiresAt?: number | null;
+  blueBadgeClaimCount?: number;
+  premiumBadgeClaimCount?: number;
   profileColor?: 'green' | 'pink';
-  highlights?: { id: string; title: string; image: string }[];
+  highlights?: ProfileHighlight[];
+  storyArchive?: StorySlide[];
+}
+
+export interface RewardsOfferConfig {
+  offerName: string;
+  offerStartAt: number;
+  offerEndAt: number;
+  blueBadgeReferralsRequired: number;
+  premiumBadgeReferralsRequired: number;
+  rewardDurationDays: number;
+  maxParticipants: number;
+  currentParticipants: number;
+  isOfferActive: boolean;
+  updatedAt: number;
+  updatedBy?: string;
+}
+
+export interface RewardClaimRecord {
+  id: string;
+  uid: string;
+  badgeType: 'blue' | 'premium';
+  referralsSpent: number;
+  activatedAt: number;
+  expiresAt: number;
+  durationDays: number;
+}
+
+export interface ProfileHighlight {
+  id: string;
+  title: string;
+  image: string;
+  coverType?: 'image' | 'video';
+  slides?: StorySlide[];
+  createdAt?: number;
 }
 
 export type AppLanguage = 'hi' | 'en';
@@ -147,6 +189,7 @@ export interface StorySlide {
     duration?: number;
     secureUrl: string;
     optimizedUrl: string;
+    thumbnailUrl?: string;
   };
 }
 

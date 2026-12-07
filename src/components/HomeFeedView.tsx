@@ -18,6 +18,7 @@ import {
 import { ReelItem, StoryItem, UserProfile, FeedType } from '../types';
 import { playClickSound } from '../utils/audio';
 import { usePullToRefresh, RefreshResultStatus } from '../hooks/usePullToRefresh';
+import { InfinityLogo } from './InfinityLogo';
 import {
   getNetworkSpeedTier,
   subscribeToNetworkSpeedChange,
@@ -235,46 +236,10 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
         );
       })()}
 
-      {/* ---------------- 1. APP HEADER BAR (Crown + Gradient Infinity Logo + "INFINITY" on Left, Chat 3, Bell 7, Search on Right) ---------------- */}
+      {/* ---------------- 1. APP HEADER BAR (Infinity Logo on Left, Chat, Bell, Search on Right) ---------------- */}
       <header className="sticky top-0 z-30 bg-black/95 backdrop-blur-md px-4 py-2 border-b border-zinc-900/60 flex items-center justify-between">
-        {/* Left: Crown + Gradient Infinity Symbol + "INFINITY" */}
-        <div className="flex items-center gap-2">
-          <div className="relative flex items-center justify-center">
-            {/* Small golden crown on top of the loop */}
-            <span className="absolute -top-3 text-[13px] leading-none select-none drop-shadow">
-              👑
-            </span>
-
-            {/* Gradient Infinity Symbol */}
-            <svg
-              viewBox="0 0 100 50"
-              className="w-8 h-5 drop-shadow-[0_0_8px_rgba(0,255,136,0.5)]"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <defs>
-                <linearGradient id="infinityGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#00FF88" />
-                  <stop offset="35%" stopColor="#00E5FF" />
-                  <stop offset="70%" stopColor="#3B82F6" />
-                  <stop offset="100%" stopColor="#A855F7" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M30 10 C15 10 10 25 25 35 C40 45 60 10 75 15 C90 20 90 35 75 40 C60 45 40 10 25 15 C15 20 15 35 30 40 C45 45 60 10 75 15"
-                stroke="url(#infinityGrad)"
-                strokeWidth="7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-
-          {/* Gradient text: INFINITY */}
-          <span className="text-xl font-black tracking-wider bg-gradient-to-r from-[#00FF88] via-[#00E5FF] via-[#3B82F6] to-[#A855F7] bg-clip-text text-transparent">
-            INFINITY
-          </span>
-        </div>
+        {/* Left: Crisp Vector Infinity Symbol + "Infinity" */}
+        <InfinityLogo size="md" />
 
         {/* Right: Chat bubble (with 3 badge), Bell (with 7 badge), Search icon */}
         <div className="flex items-center gap-4">

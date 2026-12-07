@@ -1,19 +1,28 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Phone,
-  Smartphone,
   CheckCircle2,
   AlertCircle,
   Sparkles,
   Gift,
   Eye,
+  ShieldCheck,
+  Loader2,
+  RotateCcw,
 } from 'lucide-react';
+import type { ConfirmationResult } from 'firebase/auth';
 import {
   logInWithGoogle,
-  signInWithPhoneAuto,
+  sendPhoneVerificationOtp,
+  completePhoneOtpSignIn,
+  clearPhoneRecaptcha,
   getAuthErrorMessage,
 } from '../firebase/authService';
+import {
+  validateReferralCodeInput,
+  ReferralValidationResult,
+} from '../firebase/referralRewardsService';
 import { AppLanguage, UserProfile } from '../types';
 import { playClickSound, playWinChime } from '../utils/audio';
 import { useLanguage } from '../i18n/LanguageContext';
@@ -31,13 +40,16 @@ interface AuthModalProps {
   onLanguageChange?: (lang: AppLanguage) => void;
 }
 
-// Simulated device SIMs for Hint Picker / Auto-Detect
-const DETECTED_SIMS = [
-  { number: '+91 98765 43210', operator: 'Jio 5G (SIM 1)', carrier: 'Jio' },
-  { number: '+91 91234 56789', operator: 'Airtel (SIM 2)', carrier: 'Airtel' },
+const COUNTRY_CODES = [
+  { code: '+91', label: '🇮🇳 +91' },
+  { code: '+1', label: '🇺🇸 +1' },
+  { code: '+44', label: '🇬🇧 +44' },
+  { code: '+971', label: '🇦🇪 +971' },
+  { code: '+61', label: '🇦🇺 +61' },
+  { code: '+65', label: '🇸🇬 +65' },
 ];
 
-// Simulated device Google Accounts for 1-Tap Google Sign-In
+// Simulated device Google Accounts for 1-Tap Google Sign-In fallback (preserved unchanged)
 const DETECTED_GOOGLE_ACCOUNTS = [
   {
     name: 'Sonali Singh',
@@ -57,7 +69,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onAuthSuccess,
   onContinueAsGuest,
   onOpenPrivacy,
-  onAddBonusDiamonds,
   initialMode = 'phone',
   canClose = true,
   onLanguageChange,
@@ -65,50 +76,112 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   const { language, setLanguage, t } = useLanguage();
   const [authMethod, setAuthMethod] = useState<'phone' | 'google'>(initialMode);
 
-  // Phone Auth State
+  // Firebase Phone Auth State
+  const [countryCode, setCountryCode] = useState('+91');
   const [phoneNumber, setPhoneNumber] = useState('');
-  const [showSimPicker, setShowSimPicker] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [otpValue, setOtpValue] = useState('');
-  const [isAutoReadingOtp, setIsAutoReadingOtp] = useState(false);
-  const [otpCountdown, setOtpCountdown] = useState(30);
+  const [otpCountdown, setOtpCountdown] = useState(0);
+  const confirmationResultRef = useRef<ConfirmationResult | null>(null);
 
-  // Optional Referral code state
+  // Optional Referral code state (Mobile Number Registration ONLY)
   const [referralCode, setReferralCode] = useState('');
+  const [referralChecking, setReferralChecking] = useState(false);
+  const [referralValidation, setReferralValidation] = useState<ReferralValidationResult>({
+    status: 'empty',
+  });
 
   // Common Feedback State
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  // Compute E.164 phone number safely
+  const getE164Phone = (): string | null => {
+    const digits = phoneNumber.replace(/[^0-9]/g, '');
+    if (!digits) return null;
+    if (countryCode === '+91') {
+      if (digits.length === 10) return `+91${digits}`;
+      if (digits.length === 12 && digits.startsWith('91')) return `+${digits}`;
+      return null;
+    }
+    const ccDigits = countryCode.replace('+', '');
+    const combined = digits.startsWith(ccDigits) && digits.length >= 10 ? `+${digits}` : `${countryCode}${digits}`;
+    return /^\+[1-9]\d{7,14}$/.test(combined) ? combined : null;
+  };
+
   // Parse ref query param from URL on open
   useEffect(() => {
     if (isOpen && typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       const refParam = params.get('ref');
-      if (refParam) {
-        setReferralCode(refParam);
+      if (refParam && refParam.trim()) {
+        setReferralCode(refParam.trim());
       }
     }
   }, [isOpen]);
 
-  // When Phone tab opens, show SIM hint picker suggestion automatically
+  // Cleanup reCAPTCHA when closing or unmounting
   useEffect(() => {
-    if (isOpen && authMethod === 'phone' && !phoneNumber) {
-      setShowSimPicker(true);
+    if (!isOpen) {
+      clearPhoneRecaptcha();
+      confirmationResultRef.current = null;
+      setOtpSent(false);
+      setOtpValue('');
+      setOtpCountdown(0);
+      setErrorMsg(null);
+      setSuccessMsg(null);
     }
-  }, [isOpen, authMethod, phoneNumber]);
+    return () => {
+      clearPhoneRecaptcha();
+    };
+  }, [isOpen]);
 
-  // Handle OTP countdown
+  // Handle OTP countdown timer
   useEffect(() => {
-    let timer: NodeJS.Timeout;
-    if (otpSent && otpCountdown > 0) {
-      timer = setInterval(() => {
-        setOtpCountdown((c) => c - 1);
-      }, 1000);
-    }
-    return () => clearInterval(timer);
+    if (!otpSent || otpCountdown <= 0) return;
+    const timer = window.setInterval(() => {
+      setOtpCountdown((c) => Math.max(0, c - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
   }, [otpSent, otpCountdown]);
+
+  // Live backend validation of optional referral code (debounced, phone registration only)
+  useEffect(() => {
+    if (!isOpen || authMethod !== 'phone') return;
+    const trimmed = referralCode.trim();
+    if (!trimmed) {
+      setReferralChecking(false);
+      setReferralValidation({ status: 'empty' });
+      return;
+    }
+
+    let cancelled = false;
+    setReferralChecking(true);
+    const e164 = getE164Phone() || undefined;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const res = await validateReferralCodeInput(trimmed, {
+          excludePhoneE164: e164,
+        });
+        if (!cancelled) {
+          setReferralValidation(res);
+          setReferralChecking(false);
+        }
+      } catch {
+        if (!cancelled) {
+          setReferralValidation({ status: 'invalid', reason: 'not_found' });
+          setReferralChecking(false);
+        }
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [isOpen, authMethod, referralCode, phoneNumber, countryCode]);
 
   if (!isOpen) return null;
 
@@ -121,79 +194,113 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  // ---------------- 1. PHONE AUTH (SIM Picker & Auto-OTP) ----------------
-  const handleSelectSim = (selectedNum: string) => {
-    playClickSound();
-    setPhoneNumber(selectedNum);
-    setShowSimPicker(false);
-  };
-
+  // ---------------- 1. REAL FIREBASE PHONE AUTH (OTP VERIFICATION) ----------------
   const handleSendOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setErrorMsg(null);
     setSuccessMsg(null);
 
-    const cleanNum = phoneNumber.trim().replace(/[^0-9]/g, '');
-    if (cleanNum.length < 10) {
+    const e164Phone = getE164Phone();
+    if (!e164Phone) {
       setErrorMsg(t.auth.invalidPhoneError);
+      return;
+    }
+
+    // Validate optional referral code if entered (empty is always allowed)
+    let validatedRefToUse = '';
+    if (referralCode.trim()) {
+      setReferralChecking(true);
+      const freshCheck = await validateReferralCodeInput(referralCode.trim(), {
+        excludePhoneE164: e164Phone,
+      });
+      setReferralChecking(false);
+      setReferralValidation(freshCheck);
+      if (freshCheck.status === 'invalid') {
+        setErrorMsg(t.auth.referralInvalidMsg(freshCheck.reason));
+        return;
+      }
+      validatedRefToUse = freshCheck.code || referralCode.trim();
+      if (validatedRefToUse !== referralCode.trim()) {
+        setReferralCode(validatedRefToUse);
+      }
+    }
+
+    playClickSound();
+    setLoading(true);
+    try {
+      const confirmation = await sendPhoneVerificationOtp(
+        e164Phone,
+        'infinity-phone-recaptcha'
+      );
+      confirmationResultRef.current = confirmation;
+      setOtpSent(true);
+      setOtpValue('');
+      setOtpCountdown(60);
+      setSuccessMsg(t.auth.enter6DigitOtpMsg);
+    } catch (err: any) {
+      setErrorMsg(getAuthErrorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMsg(null);
+    setSuccessMsg(null);
+
+    const cleanOtp = otpValue.trim().replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanOtp)) {
+      setErrorMsg(t.auth.enterOtpError);
+      return;
+    }
+
+    const confirmation = confirmationResultRef.current;
+    if (!confirmation) {
+      setErrorMsg(t.auth.otpFailedError);
+      setOtpSent(false);
       return;
     }
 
     playClickSound();
     setLoading(true);
-
-    // Simulate OTP dispatch and auto-read from SMS
-    setTimeout(() => {
-      setLoading(false);
-      setOtpSent(true);
-      setOtpCountdown(30);
-      setIsAutoReadingOtp(true);
-      setSuccessMsg(t.auth.otpSentMsg(cleanNum.slice(-10)));
-
-      // Auto-detect and fill OTP simulation
-      setTimeout(async () => {
-        const autoOtp = '749216';
-        setOtpValue(autoOtp);
-        setIsAutoReadingOtp(false);
-        playWinChime();
-        setSuccessMsg(t.auth.otpAutoDetectedMsg);
-
-        // Automatically complete login
-        setTimeout(() => {
-          handleVerifyOtp(autoOtp);
-        }, 800);
-      }, 1400);
-    }, 600);
-  };
-
-  const handleVerifyOtp = async (codeToVerify?: string) => {
-    const code = codeToVerify || otpValue;
-    if (!code || code.length < 4) {
-      setErrorMsg(t.auth.enterOtpError);
-      return;
-    }
-
-    setLoading(true);
-    setErrorMsg(null);
-
     try {
-      const profile = await signInWithPhoneAuto(phoneNumber, referralCode);
+      const refToApply =
+        referralCode.trim() && referralValidation.status !== 'invalid'
+          ? referralValidation.code || referralCode.trim()
+          : '';
+
+      const result = await completePhoneOtpSignIn(
+        confirmation,
+        cleanOtp,
+        refToApply
+      );
 
       playWinChime();
-      setSuccessMsg(t.auth.loginSuccessUser(profile.username));
-
-      setTimeout(() => {
+      setSuccessMsg(t.auth.loginSuccessUser(result.profile.username));
+      window.setTimeout(() => {
         setLoading(false);
-        onAuthSuccess(profile);
+        onAuthSuccess(result.profile);
         onClose();
-      }, 700);
+      }, 600);
     } catch (err: any) {
       setLoading(false);
-      setErrorMsg(err.message || t.auth.otpFailedError);
+      setErrorMsg(getAuthErrorMessage(err));
     }
   };
 
-  // ---------------- 2. ONE-TAP GOOGLE SIGN-IN (Preserved Exactly) ----------------
+  const handleChangePhoneNumber = () => {
+    playClickSound();
+    clearPhoneRecaptcha();
+    confirmationResultRef.current = null;
+    setOtpSent(false);
+    setOtpValue('');
+    setOtpCountdown(0);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+  };
+
+  // ---------------- 2. GOOGLE SIGN-IN (Unchanged, NO Referral Fields) ----------------
   const handleSelectGoogleAccount = async (accEmail: string, accName: string) => {
     playClickSound();
     setErrorMsg(null);
@@ -201,12 +308,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setLoading(true);
 
     try {
-      // Try real popup first, or build fast instant profile from detected account
       try {
-        const profile = await logInWithGoogle(referralCode);
+        const profile = await logInWithGoogle();
         playWinChime();
         setSuccessMsg(t.auth.googleSuccessMsg(profile.name));
-        setTimeout(() => {
+        window.setTimeout(() => {
           onAuthSuccess(profile);
           onClose();
         }, 700);
@@ -215,12 +321,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         console.warn('Google popup error, falling back to one-tap profile:', popupErr);
       }
 
-      // Fast one-tap account creator without friction
       const usernameDerived = accEmail.split('@')[0].replace(/[^a-z0-9_]/g, '');
-      const cleanRef = referralCode.trim().toLowerCase();
-      if (cleanRef && cleanRef === usernameDerived) {
-        throw new Error(t.auth.selfReferralError);
-      }
 
       const oneTapProfile: UserProfile = {
         uid: `google_${usernameDerived}`,
@@ -232,8 +333,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         following: 0,
         isBlueTick: false,
         isPremium: false,
-        referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
+        referralCode: Math.floor(100000 + Math.random() * 900000).toString(),
         successfulReferrals: 0,
+        totalLifetimeReferrals: 0,
         dailyFollows: 0,
         avatarUrl: `https://api.dicebear.com/7.x/avataaars/svg?seed=${usernameDerived}`,
         bio: '',
@@ -243,12 +345,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         totalViews: 0,
         diamonds: 0,
         isGuest: false,
-        ...(cleanRef && cleanRef !== usernameDerived ? { referredBy: cleanRef } : {}),
       };
 
       playWinChime();
       setSuccessMsg(t.auth.oneTapGoogleSuccessMsg(accName));
-      setTimeout(() => {
+      window.setTimeout(() => {
         setLoading(false);
         onAuthSuccess(oneTapProfile);
         onClose();
@@ -259,7 +360,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     }
   };
 
-  // ---------------- 3. GUEST MODE (Direct to Reels, No Name or ID) ----------------
+  // ---------------- 3. GUEST MODE (Unchanged, NO Referral Fields) ----------------
   const handleGuestDirect = () => {
     playClickSound();
     onContinueAsGuest?.();
@@ -269,6 +370,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   return (
     <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 select-none animate-fadeIn">
       <div className="relative w-full max-w-sm sm:max-w-md bg-black border border-zinc-800 rounded-3xl p-5 shadow-2xl overflow-hidden flex flex-col max-h-[94vh] text-white">
+        {/* Invisible Firebase reCAPTCHA Mount */}
+        <div id="infinity-phone-recaptcha" className="hidden" />
+
         {/* Top Header with Top-Corner Language Toggle */}
         <div className="flex items-start justify-between gap-2 pb-3 border-b border-zinc-800 mb-3 relative z-10">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -287,7 +391,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Compact Top-Corner 'हिंदी | English' Switcher */}
             <div
               className="inline-flex items-center bg-zinc-900 border border-zinc-700/80 rounded-full p-0.5 text-[10px] font-bold"
               role="group"
@@ -400,138 +503,177 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Scrollable Form Content */}
         <div className="flex-1 overflow-y-auto pr-0.5 space-y-3 relative z-10 no-scrollbar">
 
-          {/* Small Optional Referral Code Box at Top of Both Mobile & Google Sections */}
-          <div className="p-2.5 bg-zinc-950 border border-zinc-800 rounded-xl space-y-1">
-            <label className="text-[11px] font-bold text-white flex items-center gap-1.5">
-              <Gift size={12} className="text-[#00FF88]" />
-              <span>{t.auth.friendUsernameLabel}</span>
-            </label>
-            <input
-              type="text"
-              value={referralCode}
-              onChange={(e) => setReferralCode(e.target.value.trim())}
-              placeholder={t.auth.friendUsernamePlaceholder}
-              className="w-full px-3 py-1.5 bg-black border border-zinc-800 rounded-lg text-xs font-mono font-bold text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88]"
-            />
-          </div>
-
-          {/* ===================== OPTION 1: MOBILE ===================== */}
+          {/* ===================== OPTION 1: MOBILE NUMBER REGISTRATION ===================== */}
           {authMethod === 'phone' && (
             <div className="space-y-3">
-              {/* SIM Card Hint Picker Dropdown / Suggestions */}
-              {showSimPicker && (
-                <div className="p-3 bg-zinc-950 border border-zinc-800 rounded-2xl shadow-lg animate-slideDown">
-                  <div className="flex items-center justify-between pb-2 mb-2 border-b border-zinc-800">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                      <Smartphone size={14} className="text-[#00FF88]" />
-                      <span>{t.auth.simPickerTitle}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setShowSimPicker(false)}
-                      className="text-zinc-400 hover:text-white text-xs"
-                    >
-                      ✕
-                    </button>
-                  </div>
-                  <div className="space-y-1.5">
-                    {DETECTED_SIMS.map((sim) => (
-                      <button
-                        key={sim.number}
-                        type="button"
-                        onClick={() => handleSelectSim(sim.number)}
-                        className="w-full p-2 rounded-xl bg-black hover:bg-zinc-900 border border-zinc-800 hover:border-[#00FF88] text-left flex items-center justify-between transition-all group"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span className="text-sm">📶</span>
-                          <div>
-                            <p className="text-xs font-bold text-white">
-                              {sim.number}
-                            </p>
-                            <p className="text-[10px] text-zinc-400">{sim.operator}</p>
-                          </div>
-                        </div>
-                        <span className="text-[10px] bg-[#00FF88] text-black px-2.5 py-0.5 rounded-full font-bold">
-                          {t.auth.simChoose}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Mobile Number Input Form */}
               <form
-                onSubmit={otpSent ? (e) => { e.preventDefault(); handleVerifyOtp(); } : handleSendOtp}
+                onSubmit={otpSent ? handleVerifyOtp : handleSendOtp}
                 className="space-y-3"
               >
+                {/* Mobile Number Input */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-[11px] font-semibold text-white">
                       {t.auth.mobileLabel}
                     </label>
-                    {!showSimPicker && (
+                    {otpSent && (
                       <button
                         type="button"
-                        onClick={() => setShowSimPicker(true)}
-                        className="text-[10px] text-[#00FF88] hover:underline flex items-center gap-1 font-bold"
+                        onClick={handleChangePhoneNumber}
+                        className="text-[10px] text-[#0095F6] hover:underline flex items-center gap-1 font-bold"
                       >
-                        <Smartphone size={11} />
-                        <span>{t.auth.chooseFromSim}</span>
+                        <RotateCcw size={10} />
+                        <span>{t.auth.changeNumberBtn}</span>
                       </button>
                     )}
                   </div>
-                  <div className="relative">
-                    <div className="absolute left-3 top-1/2 -translate-y-1/2 flex items-center gap-1.5 text-xs font-bold text-white">
-                      <span>🇮🇳 +91</span>
-                      <span className="text-zinc-600">|</span>
-                    </div>
-                    <input
-                      type="tel"
-                      value={phoneNumber.replace('+91', '').trim()}
+                  <div className="flex gap-2">
+                    <select
+                      value={countryCode}
+                      disabled={otpSent || loading}
                       onChange={(e) => {
-                        setPhoneNumber(e.target.value);
+                        setCountryCode(e.target.value);
                         setOtpSent(false);
                       }}
-                      placeholder="98765 43210"
-                      maxLength={14}
+                      className="px-2.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs font-bold text-white focus:outline-none focus:border-[#00FF88] disabled:opacity-60"
+                    >
+                      {COUNTRY_CODES.map((c) => (
+                        <option key={c.code} value={c.code} className="bg-zinc-950 text-white">
+                          {c.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="tel"
+                      value={phoneNumber}
+                      disabled={otpSent || loading}
+                      onChange={(e) => {
+                        setPhoneNumber(e.target.value);
+                        setErrorMsg(null);
+                      }}
+                      placeholder="9876543210"
+                      maxLength={15}
                       required
-                      className="w-full pl-18 pr-4 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs font-mono font-bold text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88] transition-colors"
+                      className="flex-1 min-w-0 px-3.5 py-2.5 bg-zinc-950 border border-zinc-800 rounded-xl text-xs font-mono font-bold text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88] transition-colors disabled:opacity-60"
                     />
                   </div>
                 </div>
 
-                {/* OTP Input Field */}
+                {/* Optional Referral Code Box — ONLY shown in Mobile Number Registration */}
+                <div
+                  className={`p-3 rounded-xl border transition-colors space-y-1.5 ${
+                    referralChecking
+                      ? 'bg-zinc-950 border-zinc-700'
+                      : referralValidation.status === 'valid'
+                      ? 'bg-emerald-950/35 border-[#00FF88]'
+                      : referralValidation.status === 'invalid'
+                      ? 'bg-red-950/35 border-red-500'
+                      : 'bg-zinc-950 border-zinc-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                      <Gift size={12} className="text-[#00FF88]" />
+                      <span>{t.auth.referralCodeOptionalLabel}</span>
+                    </label>
+                    {referralCode.trim() && !otpSent && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          playClickSound();
+                          setReferralCode('');
+                          setReferralValidation({ status: 'empty' });
+                          setErrorMsg(null);
+                        }}
+                        className="text-[10px] font-bold text-zinc-400 hover:text-white underline"
+                      >
+                        {t.auth.clearReferralBtn}
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={referralCode}
+                    disabled={otpSent || loading}
+                    onChange={(e) => {
+                      setReferralCode(e.target.value.trim());
+                      setErrorMsg(null);
+                    }}
+                    placeholder={t.auth.referralCodePlaceholder}
+                    maxLength={30}
+                    className={`w-full px-3 py-2 bg-black border rounded-lg text-xs font-mono font-bold text-white placeholder-zinc-500 focus:outline-none disabled:opacity-70 ${
+                      referralValidation.status === 'valid'
+                        ? 'border-[#00FF88] focus:border-[#00FF88]'
+                        : referralValidation.status === 'invalid'
+                        ? 'border-red-500 focus:border-red-500'
+                        : 'border-zinc-800 focus:border-[#00FF88]'
+                    }`}
+                  />
+
+                  {/* Live Green Success / Red Error Feedback */}
+                  {referralChecking && referralCode.trim() && (
+                    <div className="flex items-center gap-1.5 text-[11px] text-zinc-300 font-medium pt-0.5">
+                      <Loader2 size={12} className="animate-spin text-zinc-400" />
+                      <span>{t.auth.referralChecking}</span>
+                    </div>
+                  )}
+
+                  {!referralChecking && referralValidation.status === 'valid' && (
+                    <div className="flex items-start gap-1.5 text-[11px] font-bold text-[#00FF88] bg-emerald-950/60 border border-[#00FF88]/40 rounded-lg px-2.5 py-1.5">
+                      <CheckCircle2 size={13} className="shrink-0 mt-0.5 text-[#00FF88]" />
+                      <span>{t.auth.referralValidMsg(referralValidation.referrerUsername)}</span>
+                    </div>
+                  )}
+
+                  {!referralChecking && referralValidation.status === 'invalid' && (
+                    <div className="flex items-start gap-1.5 text-[11px] font-bold text-red-300 bg-red-950/60 border border-red-500/40 rounded-lg px-2.5 py-1.5">
+                      <AlertCircle size={13} className="shrink-0 mt-0.5 text-red-400" />
+                      <span>{t.auth.referralInvalidMsg(referralValidation.reason)}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* OTP Verification Field */}
                 {otpSent && (
                   <div className="p-3 bg-zinc-950 border border-[#00FF88]/40 rounded-2xl space-y-2 animate-fadeIn">
                     <div className="flex items-center justify-between">
-                      <label className="text-[11px] font-bold text-white flex items-center gap-1">
+                      <label className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                        <ShieldCheck size={13} className="text-[#00FF88]" />
                         <span>{t.auth.smsOtpLabel}</span>
-                        {isAutoReadingOtp && (
-                          <span className="text-[10px] text-[#00FF88] font-normal animate-pulse">
-                            {t.auth.autoDetectingOtp}
-                          </span>
-                        )}
                       </label>
-                      <span className="text-[10px] text-zinc-400">
-                        {otpCountdown > 0 ? `${otpCountdown}s` : t.auth.resend}
-                      </span>
+                      {otpCountdown > 0 ? (
+                        <span className="text-[10px] text-zinc-400 font-medium">
+                          {t.auth.resendOtpIn(otpCountdown)}
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleSendOtp()}
+                          className="text-[11px] text-[#0095F6] hover:underline font-bold disabled:opacity-50"
+                        >
+                          {t.auth.resend}
+                        </button>
+                      )}
                     </div>
                     <input
                       type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
                       value={otpValue}
-                      onChange={(e) => setOtpValue(e.target.value)}
+                      onChange={(e) => setOtpValue(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
                       placeholder={t.auth.otpPlaceholder}
                       maxLength={6}
+                      required
                       className="w-full px-3 py-2.5 bg-black border border-zinc-800 rounded-xl text-center text-base tracking-[0.4em] font-mono font-black text-[#00FF88] focus:outline-none focus:border-[#00FF88]"
                     />
                   </div>
                 )}
 
-                {/* Green Submit Button */}
+                {/* Primary Green Submit Button */}
                 <button
                   type="submit"
-                  disabled={loading}
+                  disabled={loading || (!otpSent && referralChecking)}
                   className="w-full py-2.5 rounded-xl bg-[#00FF88] hover:bg-[#00e57a] text-black font-extrabold text-xs shadow-[0_2px_14px_rgba(0,255,136,0.25)] disabled:opacity-50 flex items-center justify-center gap-2 active:scale-95 transition-all"
                 >
                   {loading ? (
@@ -545,11 +687,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     <span>{t.auth.sendOtp}</span>
                   )}
                 </button>
+
+                <p className="text-[10px] text-zinc-400 text-center leading-relaxed px-1">
+                  {t.auth.phoneVerificationNote}
+                </p>
               </form>
             </div>
           )}
 
-          {/* ===================== OPTION 2: GOOGLE ===================== */}
+          {/* ===================== OPTION 2: GOOGLE (Unchanged, NO Referral Fields) ===================== */}
           {authMethod === 'google' && (
             <div className="space-y-3">
               <div className="p-3 bg-zinc-950 rounded-2xl border border-zinc-800 space-y-2">
@@ -625,3 +771,4 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     </div>
   );
 };
+

@@ -81,6 +81,16 @@ export interface TranslationBundle {
     friendUsernameLabel: string;
     friendUsernamePlaceholder: string;
     selfReferralError: string;
+    referralCodeOptionalLabel: string;
+    referralCodePlaceholder: string;
+    referralChecking: string;
+    referralValidMsg: (referrerUsername?: string) => string;
+    referralInvalidMsg: (reason?: string) => string;
+    clearReferralBtn: string;
+    phoneVerificationNote: string;
+    changeNumberBtn: string;
+    resendOtpIn: (sec: number) => string;
+    enter6DigitOtpMsg: string;
   };
   home: {
     accountDeletesIn: (days: number, hours: number, minutes: number) => string;
@@ -149,6 +159,29 @@ export interface TranslationBundle {
       friends: string;
     };
     noPostsInTab: string;
+    highlightModal: {
+      createTitle: string;
+      nameLabel: string;
+      namePlaceholder: string;
+      selectStoriesLabel: string;
+      selectedCount: (count: number) => string;
+      loadingStories: string;
+      noStoriesTitle: string;
+      noStoriesDesc: string;
+      addStoryBtn: string;
+      createBtn: string;
+      savingBtn: string;
+      selectAtLeastOneError: string;
+      emptyHighlightNotice: string;
+      selectStoriesOrGalleryLabel: string;
+      addFromGalleryBtn: string;
+      galleryChecking: string;
+      videoTooLongError: string;
+      videoTooLargeError: string;
+      invalidMediaError: string;
+      uploadingGalleryMedia: string;
+      galleryBadge: string;
+    };
     editModal: {
       title: string;
       changePhoto: string;
@@ -175,6 +208,9 @@ export interface TranslationBundle {
       title: string;
       creatorFollowers: (count: string) => string;
       inviteCode: (code: string) => string;
+      referralCodeBoxLabel: string;
+      copyCode: string;
+      codeCopiedToast: string;
       shareHeading: string;
       copyLink: string;
       copied: string;
@@ -218,6 +254,7 @@ export interface TranslationBundle {
       vipTitle: string;
       vipRule: string;
       vipDesc: string;
+      openRewardsBtn: string;
       closeBtn: string;
     };
     vipStatusModal: {
@@ -236,6 +273,8 @@ export interface TranslationBundle {
     infinityUser: string;
     switchAuth: string;
     logIn: string;
+    badgesRewards: string;
+    badgesRewardsSub: string;
     accountPrivacy: string;
     privacyPolicy: string;
     dailyLimits: string;
@@ -253,6 +292,7 @@ export interface TranslationBundle {
     cloudinaryCloud: string;
     cloudinarySub: string;
     blockedUsers: string;
+    aboutApp: string;
     logOut: string;
     stopDeletion: string;
     closeOrDeleteAccount: string;
@@ -265,6 +305,54 @@ export interface TranslationBundle {
       cloudinarySettings: string;
       creatorMonetization: string;
       supportFeedback: string;
+      badgesRewards: string;
+      aboutApp: string;
+    };
+    badgesRewardsModal: {
+      launchOfferBadge: string;
+      offerEnded: string;
+      offerPaused: string;
+      countdownDays: string;
+      countdownHrs: string;
+      countdownMin: string;
+      countdownSec: string;
+      participantsLabel: string;
+      limitReachedWarning: string;
+      yourReferralCodeLabel: string;
+      currentReferralsLabel: string;
+      lifetimeReferralsLabel: string;
+      copyCode: string;
+      shareInvite: string;
+      blueBadgeTitle: string;
+      blueBadgeRequirement: (req: number, days: number) => string;
+      blueBadgeResetNote: string;
+      premiumBadgeTitle: string;
+      premiumBadgeRequirement: (req: number, days: number) => string;
+      premiumIncludesBlue: string;
+      premiumDirectOrPostBlueNote: (req: number) => string;
+      claimBlueBtn: string;
+      claimPremiumBtn: string;
+      claimingBtn: string;
+      activeStatus: string;
+      includedViaPremiumStatus: string;
+      activatedOnLabel: string;
+      remainingDaysLabel: (days: number) => string;
+      claimSuccessBlue: string;
+      claimSuccessPremium: string;
+      needMoreReferrals: (remaining: number) => string;
+      loginToClaim: string;
+      adminTitle: string;
+      adminBlueReqLabel: string;
+      adminPremiumReqLabel: string;
+      adminDurationDaysLabel: string;
+      adminMaxParticipantsLabel: string;
+      adminOfferNameLabel: string;
+      adminOfferStartLabel: string;
+      adminOfferEndLabel: string;
+      adminOfferActiveLabel: string;
+      adminSaveBtn: string;
+      adminSavingBtn: string;
+      adminSavedMsg: string;
     };
     privacyModal: {
       heading: string;
@@ -309,6 +397,9 @@ export interface TranslationBundle {
     };
     monetizationModal: {
       comingSoonMessage: string;
+    };
+    aboutAppModal: {
+      uploadRules: string;
     };
     feedbackModal: {
       thankYouTitle: string;
@@ -604,9 +695,27 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       loginSuccessUser: (username) => `लॉगिन हो गया! स्वागत है @${username}!`,
       googleSuccessMsg: (name) => `Google से लॉगिन हो गया! स्वागत है ${name}!`,
       oneTapGoogleSuccessMsg: (name) => `Google से लॉगिन हो गया! स्वागत है ${name}!`,
-      friendUsernameLabel: 'दोस्त का यूज़रनेम (ज़रूरी नहीं)',
-      friendUsernamePlaceholder: 'दोस्त का यूज़रनेम लिखें',
-      selfReferralError: 'आप अपना ही यूज़रनेम नहीं डाल सकते',
+      friendUsernameLabel: 'दोस्त का रेफ़रल कोड (ज़रूरी नहीं)',
+      friendUsernamePlaceholder: '6 अंकों का रेफ़रल कोड लिखें',
+      selfReferralError: 'आप अपना ही रेफ़रल कोड नहीं डाल सकते',
+      referralCodeOptionalLabel: 'रेफ़रल कोड (ज़रूरी नहीं)',
+      referralCodePlaceholder: '6 अंकों का कोड लिखें (जैसे 482910)',
+      referralChecking: 'रेफ़रल कोड की जाँच हो रही है...',
+      referralValidMsg: (referrerUsername) =>
+        referrerUsername
+          ? `✅ मान्य रेफ़रल कोड! (@${referrerUsername} द्वारा आमंत्रित)`
+          : '✅ मान्य रेफ़रल कोड!',
+      referralInvalidMsg: (reason) => {
+        if (reason === 'self_referral') return '❌ आप अपना ही रेफ़रल कोड या नंबर उपयोग नहीं कर सकते।';
+        if (reason === 'offer_inactive') return '❌ लॉन्च ऑफ़र अभी सक्रिय नहीं है।';
+        if (reason === 'limit_reached') return '❌ 11,000 यूज़र्स की ऑफ़र सीमा पूरी हो चुकी है।';
+        return '❌ अमान्य रेफ़रल कोड। सही 6 अंकों का कोड लिखें या खाली छोड़ दें।';
+      },
+      clearReferralBtn: 'हटाएँ',
+      phoneVerificationNote: 'Firebase OTP द्वारा सत्यापन। एक सत्यापित नंबर पर केवल 1 खाता बन सकता है।',
+      changeNumberBtn: 'नंबर बदलें',
+      resendOtpIn: (sec) => `${sec} सेकंड में फिर भेजें`,
+      enter6DigitOtpMsg: 'कृपया आपके मोबाइल पर आया 6 अंकों का SMS OTP दर्ज करें।',
     },
     home: {
       accountDeletesIn: (days, hours, minutes) =>
@@ -677,6 +786,29 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         friends: 'दोस्त',
       },
       noPostsInTab: 'इस हिस्से में अभी कोई पोस्ट नहीं है।',
+      highlightModal: {
+        createTitle: 'नया हाइलाइट बनाएं',
+        nameLabel: 'हाइलाइट का नाम',
+        namePlaceholder: 'जैसे: यात्रा, यादें...',
+        selectStoriesLabel: 'अपलोड की गई स्टोरी चुनें',
+        selectedCount: (count: number) => `${count} चुनी गईं`,
+        loadingStories: 'आपकी स्टोरी लोड हो रही हैं...',
+        noStoriesTitle: 'अभी कोई स्टोरी अपलोड नहीं है',
+        noStoriesDesc: 'हाइलाइट बनाने के लिए पहले अपनी कम से कम एक स्टोरी अपलोड करें।',
+        addStoryBtn: 'स्टोरी लगाएं',
+        createBtn: 'हाइलाइट बनाएं',
+        savingBtn: 'सेव हो रहा है...',
+        selectAtLeastOneError: 'कृपया कम से कम एक स्टोरी, फ़ोटो या वीडियो चुनें।',
+        emptyHighlightNotice: 'इस हाइलाइट में कोई स्टोरी नहीं है।',
+        selectStoriesOrGalleryLabel: 'स्टोरी या गैलरी से फ़ोटो / वीडियो चुनें',
+        addFromGalleryBtn: 'गैलरी से चुनें (फ़ोटो / 1 मिनट वीडियो)',
+        galleryChecking: 'मीडिया जाँचा जा रहा है...',
+        videoTooLongError: 'हाइलाइट के लिए अधिकतम 1 मिनट (60 सेकंड) तक का वीडियो ही चुन सकते हैं।',
+        videoTooLargeError: 'वीडियो फ़ाइल 50 MB से छोटी होनी चाहिए।',
+        invalidMediaError: 'यह फ़ोटो या वीडियो फ़ाइल पढ़ी नहीं जा सकी। कृपया दूसरी फ़ाइल चुनें।',
+        uploadingGalleryMedia: 'गैलरी मीडिया अपलोड हो रहा है...',
+        galleryBadge: 'गैलरी',
+      },
       editModal: {
         title: 'प्रोफ़ाइल एडिट करें',
         changePhoto: 'प्रोफ़ाइल फ़ोटो बदलें',
@@ -700,20 +832,23 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         pinkColor: 'गुलाबी',
       },
       shareModal: {
-        title: 'प्रोफ़ाइल शेयर करें',
+        title: 'प्रोफ़ाइल और रेफ़रल शेयर करें',
         creatorFollowers: (count) => `INFINITY क्रिएटर · ${count} फ़ॉलोअर्स`,
-        inviteCode: (code) => `इनवाइट कोड: ${code}`,
-        shareHeading: 'ऐप्स पर शेयर करें और लोगों को जोड़ें',
+        inviteCode: (code) => `रेफ़रल कोड: ${code}`,
+        referralCodeBoxLabel: 'आपका 6 अंकों का रेफ़रल कोड',
+        copyCode: 'कोड कॉपी करें',
+        codeCopiedToast: 'रेफ़रल कोड कॉपी हो गया! 📋',
+        shareHeading: 'ऐप्स पर शेयर करें और दोस्त बुलाएँ',
         copyLink: 'लिंक कॉपी करें',
         copied: 'कॉपी हो गया!',
         moreApps: 'अन्य ऐप्स',
         close: 'बंद करें',
         linkReadyToast: (platform) => `${platform} शेयर लिंक तैयार है और कॉपी हो गया! 🚀`,
-        linkCopiedToast: 'प्रोफ़ाइल लिंक कॉपी हो गया! 📋',
+        linkCopiedToast: 'रेफ़रल लिंक कॉपी हो गया! 📋',
         profileSharedToast: 'प्रोफ़ाइल शेयर हो गया! ✨',
         sharePromoMsg: (username, refCode) =>
-          `🔥 INFINITY ऐप पर @${username} को फ़ॉलो करें! मज़ेदार शॉर्ट वीडियो, रील्स देखें और इनाम जीतें।${
-            refCode ? ` मेरा रेफ़रल कोड: ${refCode}` : ''
+          `🔥 INFINITY ऐप पर @${username} से जुड़ें! मज़ेदार शॉर्ट वीडियो, रील्स देखें और बैज जीतें।${
+            refCode ? ` मेरा 6 अंकों का रेफ़रल कोड: ${refCode}` : ''
           }`,
         referralShareMsg: 'मैं Infinity पर हूँ, आप भी जुड़िए!',
         shareTitle: (username) => `INFINITY पर @${username}`,
@@ -741,17 +876,18 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         closeBtn: 'बंद करें',
       },
       milestoneModal: {
-        title: 'बैज और VIP पड़ाव',
+        title: 'बैज और प्रीमियम रिवार्ड्स',
         blueTickTitle: 'ब्लू टिक बैज',
         completedOf: (current, total) => `${current} / ${total} पूरे`,
-        blueTickRule: '"3 सफल मोबाइल लॉगिन पर ब्लू टिक"',
+        blueTickRule: '"3 सफल मोबाइल रजिस्ट्रेशन पर ब्लू बैज"',
         validity31Days: '31 दिन के लिए',
         blueTickDesc:
-          'आपके लिंक से 3 नए लोग लॉगिन कर लें, तो आपकी प्रोफ़ाइल पर 31 दिनों के लिए ब्लू टिक लग जाएगा।',
-        vipTitle: 'रॉयल गोल्ड VIP बैज',
-        vipRule: '"6 सफल लॉगिन पर प्रीमियम गोल्डन बैज"',
+          'आपके रेफ़रल कोड/लिंक से 3 नए लोग मोबाइल OTP से जुड़ें, तो 31 दिनों के लिए ब्लू बैज क्लेम करें। क्लेम करने पर काउंट 0 हो जाता है।',
+        vipTitle: 'प्रीमियम बैज (ब्लू बैज शामिल)',
+        vipRule: '"7 सफल रेफ़रल पर प्रीमियम बैज"',
         vipDesc:
-          '6 लोग लॉगिन कर लें, तो 31 दिनों के लिए गोल्डन क्राउन बैज और "गोल्डन लुक" थीम खुल जाएगी।',
+          '7 सफल रेफ़रल पूरे कर 31 दिनों के लिए प्रीमियम बैज (गोल्डन क्राउन + ब्लू बैज लाभ) क्लेम करें।',
+        openRewardsBtn: 'बैज और रिवार्ड्स में क्लेम करें →',
         closeBtn: 'बंद करें',
       },
       vipStatusModal: {
@@ -770,6 +906,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       infinityUser: 'Infinity यूज़र',
       switchAuth: 'खाता बदलें',
       logIn: 'लॉगिन',
+      badgesRewards: 'बैज और रिवार्ड्स',
+      badgesRewardsSub: 'ब्लू बैज (3 रेफ़रल) और प्रीमियम बैज (7 रेफ़रल)',
       accountPrivacy: 'प्राइवेट अकाउंट',
       privacyPolicy: '🛡️ प्राइवेसी नियम और शर्तें',
       dailyLimits: '📊 रोज़ की सीमा',
@@ -780,13 +918,14 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       royalGoldenLook: '✨ रॉयल गोल्डन लुक',
       vipBadge: 'VIP',
       goldenActiveSub: 'गोल्डन थीम चालू/बंद स्विच',
-      goldenLockedSub: '6 सफल इनवाइट पर 31 दिनों के लिए खुलेगा',
+      goldenLockedSub: '7 सफल रेफ़रल पर प्रीमियम क्लेम करने पर खुलेगा',
       supportFeedback: '💬 मदद और सुझाव',
       newBadge: 'नया',
       supportFeedbackSub: 'कोई गड़बड़ी बताएँ या नया सुझाव भेजें',
       cloudinaryCloud: '☁️ मीडिया क्लाउड स्टोरेज',
       cloudinarySub: 'रील्स, स्टोरी और पोस्ट स्टोरेज',
       blockedUsers: 'ब्लॉक किए गए लोग',
+      aboutApp: 'ऐप के बारे में',
       logOut: '🚪 लॉग आउट',
       stopDeletion: 'मिटाना रोकें',
       closeOrDeleteAccount: 'खाता बंद या मिटाएँ',
@@ -799,6 +938,54 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         cloudinarySettings: '☁️ मीडिया क्लाउड स्टोरेज',
         creatorMonetization: '💰 क्रिएटर कमाई',
         supportFeedback: '💬 मदद और सुझाव भेजें',
+        badgesRewards: '🏆 बैज और रिवार्ड्स',
+        aboutApp: 'ऐप के बारे में',
+      },
+      badgesRewardsModal: {
+        launchOfferBadge: '31 दिनों का स्पेशल लॉन्च ऑफ़र',
+        offerEnded: 'लॉन्च ऑफ़र समाप्त हो गया',
+        offerPaused: 'ऑफ़र अभी रुका हुआ है',
+        countdownDays: 'दिन',
+        countdownHrs: 'घंटे',
+        countdownMin: 'मिनट',
+        countdownSec: 'सेकंड',
+        participantsLabel: 'कुल प्रतिभागी सीमा',
+        limitReachedWarning: '11,000 यूज़र्स की रिवार्ड सीमा पूरी हो चुकी है।',
+        yourReferralCodeLabel: 'आपका 6 अंकों का रेफ़रल कोड',
+        currentReferralsLabel: 'सफल रेफ़रल',
+        lifetimeReferralsLabel: 'कुल रेफ़रल',
+        copyCode: 'कोड कॉपी',
+        shareInvite: 'लिंक शेयर करें',
+        blueBadgeTitle: 'ब्लू बैज (Blue Badge)',
+        blueBadgeRequirement: (req, days) => `${req} सफल रेफ़रल = ${days} दिन का ब्लू बैज`,
+        blueBadgeResetNote: 'ब्लू बैज क्लेम करने के बाद आपका रेफ़रल काउंटर 0 हो जाएगा। इसके बाद प्रीमियम के लिए 7 नए रेफ़रल चाहिए।',
+        premiumBadgeTitle: 'प्रीमियम बैज (Premium Badge)',
+        premiumBadgeRequirement: (req, days) => `${req} सफल रेफ़रल = ${days} दिन का प्रीमियम बैज`,
+        premiumIncludesBlue: '✓ प्रीमियम में ब्लू बैज के सभी लाभ शामिल हैं',
+        premiumDirectOrPostBlueNote: (req) => `अगर आपने ब्लू बैज क्लेम नहीं किया है, तो ${req} रेफ़रल पर आप सीधे प्रीमियम क्लेम कर सकते हैं।`,
+        claimBlueBtn: 'ब्लू बैज क्लेम करें',
+        claimPremiumBtn: 'प्रीमियम बैज क्लेम करें',
+        claimingBtn: 'क्लेम हो रहा है...',
+        activeStatus: 'सक्रिय',
+        includedViaPremiumStatus: 'प्रीमियम के साथ सक्रिय',
+        activatedOnLabel: 'शुरू होने की तारीख़',
+        remainingDaysLabel: (days) => `${days} दिन शेष`,
+        claimSuccessBlue: '🔵 बधाई हो! आपका ब्लू बैज 31 दिनों के लिए सक्रिय हो गया है और रेफ़रल काउंटर 0 पर रीसेट हो गया है।',
+        claimSuccessPremium: '👑 बधाई हो! आपका प्रीमियम बैज (ब्लू बैज सहित) 31 दिनों के लिए सक्रिय हो गया है!',
+        needMoreReferrals: (remaining) => `अनलॉक करने के लिए ${remaining} और सफल रेफ़रल चाहिए`,
+        loginToClaim: 'रिवार्ड क्लेम करने के लिए कृपया मोबाइल या Google से लॉगिन करें।',
+        adminTitle: 'एडमिन नियंत्रण (Admin Controls)',
+        adminBlueReqLabel: 'ब्लू बैज के लिए रेफ़रल',
+        adminPremiumReqLabel: 'प्रीमियम के लिए रेफ़रल',
+        adminDurationDaysLabel: 'रिवार्ड अवधि (दिन)',
+        adminMaxParticipantsLabel: 'अधिकतम प्रतिभागी सीमा',
+        adminOfferNameLabel: 'ऑफ़र का नाम',
+        adminOfferStartLabel: 'ऑफ़र शुरू तारीख़',
+        adminOfferEndLabel: 'ऑफ़र समाप्ति तारीख़',
+        adminOfferActiveLabel: 'ऑफ़र चालू रखें',
+        adminSaveBtn: 'एडमिन सेटिंग्स सेव करें',
+        adminSavingBtn: 'सेव हो रहा है...',
+        adminSavedMsg: '✅ रिवार्ड और ऑफ़र सेटिंग्स Firebase में सेव हो गईं!',
       },
       privacyModal: {
         heading: 'Infinity ऐप - प्राइवेसी नियम',
@@ -853,6 +1040,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       },
       monetizationModal: {
         comingSoonMessage: 'मोनेटाइज़ेशन सिस्टम जल्द ही आ रहा है',
+      },
+      aboutAppModal: {
+        uploadRules: 'एक दिन में 5 वीडियो तक डाल सकते हैं। सभी वीडियो मिलाकर कुल साइज़ 200 MB तक होना चाहिए।',
       },
       feedbackModal: {
         thankYouTitle: 'धन्यवाद! आपका संदेश भेज दिया गया है।',
@@ -1160,9 +1350,27 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       loginSuccessUser: (username) => `Logged in! Welcome @${username}!`,
       googleSuccessMsg: (name) => `Signed in with Google! Welcome ${name}!`,
       oneTapGoogleSuccessMsg: (name) => `One-tap Google sign-in complete! Welcome ${name}!`,
-      friendUsernameLabel: "Friend's username (optional)",
-      friendUsernamePlaceholder: "Enter friend's username",
-      selfReferralError: 'You cannot enter your own username',
+      friendUsernameLabel: 'Referral Code (Optional)',
+      friendUsernamePlaceholder: 'Enter 6-digit referral code',
+      selfReferralError: 'You cannot use your own referral code',
+      referralCodeOptionalLabel: 'Referral Code (Optional)',
+      referralCodePlaceholder: 'Enter 6-digit code (e.g. 482910)',
+      referralChecking: 'Checking referral code...',
+      referralValidMsg: (referrerUsername) =>
+        referrerUsername
+          ? `✅ Valid referral code! (Invited by @${referrerUsername})`
+          : '✅ Valid referral code!',
+      referralInvalidMsg: (reason) => {
+        if (reason === 'self_referral') return '❌ You cannot use your own referral code or mobile number.';
+        if (reason === 'offer_inactive') return '❌ Launch offer is currently inactive.';
+        if (reason === 'limit_reached') return '❌ The 11,000-user launch reward limit has been reached.';
+        return '❌ Invalid referral code. Enter a valid 6-digit code or leave blank.';
+      },
+      clearReferralBtn: 'Clear',
+      phoneVerificationNote: 'Verified via Firebase SMS OTP. Only 1 account allowed per verified mobile number.',
+      changeNumberBtn: 'Change Number',
+      resendOtpIn: (sec) => `Resend in ${sec}s`,
+      enter6DigitOtpMsg: 'Enter the 6-digit OTP sent to your mobile via SMS.',
     },
     home: {
       accountDeletesIn: (days, hours, minutes) =>
@@ -1202,8 +1410,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       diamondsTitle: 'Test Diamonds',
       testDiamondsBadgeLabel: 'Test Diamonds',
       premium: 'Premium',
-      premiumTitle: 'Premium VIP Status (6 Invites)',
-      verifiedTitle: 'Verified Creator Badge (3 Invites)',
+      premiumTitle: 'Premium VIP Status (7 Referrals)',
+      verifiedTitle: 'Verified Blue Badge (3 Referrals)',
       settingsAria: 'Settings',
       changePhotoTitle: 'Tap to change profile photo',
       loginSignupLink: '+ Log In / Sign Up',
@@ -1234,6 +1442,29 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         friends: 'Friends',
       },
       noPostsInTab: 'No posts found in this tab.',
+      highlightModal: {
+        createTitle: 'Create New Highlight',
+        nameLabel: 'Highlight Name',
+        namePlaceholder: 'e.g., Travel, Memories...',
+        selectStoriesLabel: 'Select Uploaded Stories',
+        selectedCount: (count: number) => `${count} selected`,
+        loadingStories: 'Loading your stories...',
+        noStoriesTitle: 'No stories uploaded yet',
+        noStoriesDesc: 'Upload at least one story first to add it to a highlight.',
+        addStoryBtn: 'Add Story',
+        createBtn: 'Create Highlight',
+        savingBtn: 'Saving...',
+        selectAtLeastOneError: 'Please select at least one story, photo, or video.',
+        emptyHighlightNotice: 'No stories found in this highlight.',
+        selectStoriesOrGalleryLabel: 'Select Stories or Gallery Photo / Video',
+        addFromGalleryBtn: 'Pick from Gallery (Photo / 1m Video)',
+        galleryChecking: 'Checking media...',
+        videoTooLongError: 'Videos for highlights must be 1 minute (60 seconds) or shorter.',
+        videoTooLargeError: 'Video file must be under 50 MB.',
+        invalidMediaError: 'Could not read this photo or video file. Please choose another file.',
+        uploadingGalleryMedia: 'Uploading gallery media...',
+        galleryBadge: 'Gallery',
+      },
       editModal: {
         title: 'Edit Profile',
         changePhoto: 'Change Profile Photo',
@@ -1257,20 +1488,23 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         pinkColor: 'Pink',
       },
       shareModal: {
-        title: 'Share Profile',
+        title: 'Share Profile & Referral',
         creatorFollowers: (count) => `INFINITY Creator · ${count} Followers`,
-        inviteCode: (code) => `Invite Code: ${code}`,
-        shareHeading: 'Share across apps & grow reach',
+        inviteCode: (code) => `Referral Code: ${code}`,
+        referralCodeBoxLabel: 'Your 6-Digit Referral Code',
+        copyCode: 'Copy Code',
+        codeCopiedToast: 'Referral code copied! 📋',
+        shareHeading: 'Share link & code across apps',
         copyLink: 'Copy Link',
         copied: 'Copied!',
         moreApps: 'More Apps',
         close: 'Close',
         linkReadyToast: (platform) => `${platform} share link is ready and copied! 🚀`,
-        linkCopiedToast: 'Profile link copied! 📋',
+        linkCopiedToast: 'Referral link copied! 📋',
         profileSharedToast: 'Profile shared successfully! ✨',
         sharePromoMsg: (username, refCode) =>
-          `🔥 Follow @${username} on INFINITY! Watch awesome short videos, reels & win rewards.${
-            refCode ? ` My referral code: ${refCode}` : ''
+          `🔥 Join @${username} on INFINITY! Watch awesome short videos, reels & earn badges.${
+            refCode ? ` My 6-digit referral code: ${refCode}` : ''
           }`,
         referralShareMsg: 'I am on Infinity, join too!',
         shareTitle: (username) => `@${username} on INFINITY`,
@@ -1298,17 +1532,18 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         closeBtn: 'Close',
       },
       milestoneModal: {
-        title: 'Badge & VIP Milestones',
-        blueTickTitle: 'Verified Blue Tick Badge',
+        title: 'Badges & Rewards',
+        blueTickTitle: 'Blue Badge',
         completedOf: (current, total) => `${current} / ${total} Completed`,
-        blueTickRule: '"Blue Tick on 3 successful mobile logins"',
+        blueTickRule: '"Blue Badge at 3 successful referrals"',
         validity31Days: '31 Days Validity',
         blueTickDesc:
-          'Unlock the official Verified Blue Tick badge on your profile for 31 days once 3 new users join with your referral link.',
-        vipTitle: 'Royal Gold VIP Premium Badge',
-        vipRule: '"Premium Golden Badge on 6 successful logins"',
+          'Unlock & claim the Blue Badge for 31 days once 3 verified mobile users sign up with your code. Claiming resets counter to 0.',
+        vipTitle: 'Premium Badge (Includes Blue Badge)',
+        vipRule: '"Premium Badge at 7 successful referrals"',
         vipDesc:
-          'Complete 6 successful mobile logins to unlock the Royal Gold VIP Crown badge and Golden Look switch for 31 days.',
+          'Reach 7 successful referrals to claim the Premium Badge (Royal Crown + Blue Badge benefits) for 31 days.',
+        openRewardsBtn: 'Open Badges & Rewards to Claim →',
         closeBtn: 'Close',
       },
       vipStatusModal: {
@@ -1327,6 +1562,8 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       infinityUser: 'Infinity User',
       switchAuth: 'Switch / Auth',
       logIn: 'Log In',
+      badgesRewards: 'Badges & Rewards',
+      badgesRewardsSub: 'Blue Badge (3 referrals) & Premium (7 referrals)',
       accountPrivacy: 'Private Account',
       privacyPolicy: '🛡️ Privacy Policy & Terms',
       dailyLimits: '📊 Daily Limits',
@@ -1337,13 +1574,14 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       royalGoldenLook: '✨ Royal Golden Look',
       vipBadge: 'VIP',
       goldenActiveSub: 'Golden UI theme on/off switch',
-      goldenLockedSub: 'Unlocks for 31 days at 6 referrals',
+      goldenLockedSub: 'Unlocks for 31 days when you claim Premium at 7 referrals',
       supportFeedback: '💬 Support & Feedback',
       newBadge: 'New',
       supportFeedbackSub: 'Report a bug, suggest a feature, or send feedback',
       cloudinaryCloud: '☁️ Cloudinary Media Cloud',
       cloudinarySub: 'Reels, Stories & Posts Storage',
       blockedUsers: 'Blocked Users',
+      aboutApp: 'About App',
       logOut: '🚪 Log Out',
       stopDeletion: 'Cancel Deletion',
       closeOrDeleteAccount: 'Deactivate or Delete Account',
@@ -1356,6 +1594,54 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         cloudinarySettings: '☁️ Cloudinary Media Cloud',
         creatorMonetization: '💰 Creator Monetization',
         supportFeedback: '💬 Send Feedback & Report',
+        badgesRewards: '🏆 Badges & Rewards',
+        aboutApp: 'About App',
+      },
+      badgesRewardsModal: {
+        launchOfferBadge: '31 Days Special Launch Offer',
+        offerEnded: 'Launch Offer Ended',
+        offerPaused: 'Offer Temporarily Paused',
+        countdownDays: 'Days',
+        countdownHrs: 'Hrs',
+        countdownMin: 'Min',
+        countdownSec: 'Sec',
+        participantsLabel: 'Reward Participation Limit',
+        limitReachedWarning: 'The 11,000-user participation limit has been reached.',
+        yourReferralCodeLabel: 'Your 6-Digit Referral Code',
+        currentReferralsLabel: 'Active Referrals',
+        lifetimeReferralsLabel: 'Lifetime Referrals',
+        copyCode: 'Copy Code',
+        shareInvite: 'Share Link',
+        blueBadgeTitle: 'Blue Badge',
+        blueBadgeRequirement: (req, days) => `${req} successful referrals = ${days} days Blue Badge`,
+        blueBadgeResetNote: 'Claiming Blue Badge resets your referral counter to 0. After that, 7 new referrals are required for Premium.',
+        premiumBadgeTitle: 'Premium Badge',
+        premiumBadgeRequirement: (req, days) => `${req} successful referrals = ${days} days Premium Badge`,
+        premiumIncludesBlue: '✓ Premium includes all Blue Badge benefits',
+        premiumDirectOrPostBlueNote: (req) => `If Blue Badge is not claimed at 3, you can directly claim Premium at ${req} referrals.`,
+        claimBlueBtn: 'Claim Blue Badge',
+        claimPremiumBtn: 'Claim Premium Badge',
+        claimingBtn: 'Claiming...',
+        activeStatus: 'Active',
+        includedViaPremiumStatus: 'Included with Premium',
+        activatedOnLabel: 'Activated On',
+        remainingDaysLabel: (days) => `${days} days remaining`,
+        claimSuccessBlue: '🔵 Blue Badge activated for 31 days! Referral counter reset to 0.',
+        claimSuccessPremium: '👑 Premium Badge (with Blue Badge benefits) activated for 31 days!',
+        needMoreReferrals: (remaining) => `Need ${remaining} more verified referrals to claim`,
+        loginToClaim: 'Please sign in with Mobile or Google to claim rewards.',
+        adminTitle: 'Admin Controls',
+        adminBlueReqLabel: 'Blue Badge Referrals Required',
+        adminPremiumReqLabel: 'Premium Referrals Required',
+        adminDurationDaysLabel: 'Reward Duration (Days)',
+        adminMaxParticipantsLabel: 'Max Participants Cap',
+        adminOfferNameLabel: 'Offer Name',
+        adminOfferStartLabel: 'Offer Start Date',
+        adminOfferEndLabel: 'Offer End Date',
+        adminOfferActiveLabel: 'Launch Offer Active',
+        adminSaveBtn: 'Save Admin Config',
+        adminSavingBtn: 'Saving...',
+        adminSavedMsg: '✅ Admin reward & offer configuration saved to Firebase!',
       },
       privacyModal: {
         heading: 'Infinity Social Platform - Privacy Policy',
@@ -1410,6 +1696,9 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       },
       monetizationModal: {
         comingSoonMessage: 'Monetization system is coming soon',
+      },
+      aboutAppModal: {
+        uploadRules: 'You can upload up to 5 videos per day. The total size of all videos combined must not exceed 200 MB.',
       },
       feedbackModal: {
         thankYouTitle: 'Thank you! Your message has been sent.',

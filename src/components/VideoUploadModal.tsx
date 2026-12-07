@@ -163,7 +163,9 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
       const quotaCheck = checkDailyVideoUploadQuota(todayStats, file.size);
       if (!quotaCheck.allowed) {
         clearSelectedMedia();
-        setErrorMessage(getDailyVideoQuotaExceededMessage(isHi));
+        setErrorMessage(
+          getDailyVideoQuotaExceededMessage(isHi, quotaCheck.reason, quotaCheck.stats, file.size)
+        );
         return;
       }
     }
@@ -265,7 +267,7 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
     }
     const quotaCheck = checkDailyVideoUploadQuota(todayStats, 0);
     if (!quotaCheck.allowed) {
-      setErrorMessage(getDailyVideoQuotaExceededMessage(isHi));
+      setErrorMessage(getDailyVideoQuotaExceededMessage(isHi, quotaCheck.reason, quotaCheck.stats));
       return;
     }
     setErrorMessage(null);
@@ -332,7 +334,14 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
         mediaFile?.size || 0
       );
       if (!quotaCheck.allowed) {
-        setErrorMessage(getDailyVideoQuotaExceededMessage(isHi));
+        setErrorMessage(
+          getDailyVideoQuotaExceededMessage(
+            isHi,
+            quotaCheck.reason,
+            quotaCheck.stats,
+            mediaFile?.size || 0
+          )
+        );
         return;
       }
     }
@@ -562,7 +571,11 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
                   <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 flex items-start gap-2.5 text-amber-200">
                     <AlertCircle size={16} className="text-amber-400 shrink-0 mt-0.5" />
                     <p className="text-xs font-medium leading-relaxed flex-1">
-                      {getDailyVideoQuotaExceededMessage(isHi)}
+                      {getDailyVideoQuotaExceededMessage(
+                        isHi,
+                        dailyBaseQuota.reason,
+                        dailyBaseQuota.stats
+                      )}
                     </p>
                   </div>
                 )}

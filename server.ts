@@ -50,6 +50,12 @@ app.get('/api/cloudinary/config', (_req, res) => {
   });
 });
 
+// 1b. Server timestamp endpoint for accurate countdown & reward expiry sync
+app.get('/api/rewards/time', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ serverTime: Date.now() });
+});
+
 // 2. Server-side Secure Upload Route (Uses server-side API Secret if present)
 app.post('/api/cloudinary/upload', upload.single('file'), async (req, res) => {
   try {

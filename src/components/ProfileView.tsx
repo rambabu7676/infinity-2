@@ -21,15 +21,26 @@ import {
   Check,
   ExternalLink,
   Heart,
-  User
+  User,
+  Film,
+  Play,
+  ImagePlus
 } from 'lucide-react';
-import { FollowListUser, ReelItem, UserProfile } from '../types';
-import { CreatorLikeContentItem } from '../firebase/services';
+import { FollowListUser, ProfileHighlight, ReelItem, RewardsOfferConfig, StoryItem, StorySlide, UserProfile } from '../types';
+import { CreatorLikeContentItem, getUserAllUploadedStoriesFromFirebase } from '../firebase/services';
+import { DEFAULT_REWARDS_CONFIG } from '../firebase/referralRewardsService';
 import { playClickSound, playWinChime } from '../utils/audio';
-import { compressImageBeforeUpload, uploadMediaToCloudinary } from '../utils/cloudinary';
+import {
+  compressImageBeforeUpload,
+  MAX_REEL_DURATION_SECONDS,
+  MAX_VIDEO_SIZE_BYTES,
+  uploadMediaToCloudinary,
+} from '../utils/cloudinary';
 import { FollowListModal } from './FollowListModal';
+import { StoryViewerModal } from './StoryViewerModal';
 import { useLanguage } from '../i18n/LanguageContext';
-import { getActiveThemeColorHex } from '../utils/theme';
+import { getActiveThemeColorHex, getEffectiveBadgeStatus } from '../utils/theme';
+import { InfinityLogo } from './InfinityLogo';
 
 // Helper to format numbers cleanly with 'K' and 'M' suffixes
 function formatMetricNumber(num: number): string {
@@ -72,6 +83,11 @@ interface ProfileViewProps {
   onOpenUserProfile?: (user: FollowListUser) => void;
   sentFollowRequestUsernames?: string[];
   onRemoveFollower?: (follower: FollowListUser) => Promise<void> | void;
+  myStorySlides?: StorySlide[];
+  onOpenStoryCreate?: () => void;
+  serverTimeOffsetMs?: number;
+  rewardsConfig?: RewardsOfferConfig;
+  onOpenBadgesRewards?: () => void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -93,8 +109,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onOpenUserProfile,
   sentFollowRequestUsernames = [],
   onRemoveFollower,
+  myStorySlides = [],
+  onOpenStoryCreate,
+  serverTimeOffsetMs = 0,
+  rewardsConfig = DEFAULT_REWARDS_CONFIG,
+  onOpenBadgesRewards,
 }) => {
   const { t } = useLanguage();
+  const syncedNowMs = Date.now() + (serverTimeOffsetMs || 0);
+  const badgeStatus = getEffectiveBadgeStatus(userProfile, syncedNowMs);
+  const activeThemeHex = getActiveThemeColorHex(userProfile, syncedNowMs);
   const [activeProfileTab, setActiveProfileTab] = useState<'posts' | 'saved'>('posts');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editName, setEditName] = useState(userProfile.name);
@@ -116,6 +140,351 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [showAllLikesModal, setShowAllLikesModal] = useState(false);
   const [shareToast, setShareToast] = useState<string | null>(null);
   const [copiedProfileLink, setCopiedProfileLink] = useState(false);
+
+  // Real Highlights Creation & Viewing States
+  const [showCreateHighlightModal, setShowCreateHighlightModal] = useState(false);
+  const [highlightTitle, setHighlightTitle] = useState('');
+  const [availableHighlightStories, setAvailableHighlightStories] = useState<StorySlide[]>([]);
+  const [loadingHighlightStories, setLoadingHighlightStories] = useState(false);
+  const [selectedHighlightSlideIds, setSelectedHighlightSlideIds] = useState<string[]>([]);
+  const [highlightError, setHighlightError] = useState<string | null>(null);
+  const [isSavingHighlight, setIsSavingHighlight] = useState(false);
+  const [isValidatingHighlightMedia, setIsValidatingHighlightMedia] = useState(false);
+  const [highlightUploadProgressText, setHighlightUploadProgressText] = useState<string | null>(null);
+  const [activeHighlightStory, setActiveHighlightStory] = useState<StoryItem | null>(null);
+  const [highlightNotice, setHighlightNotice] = useState<string | null>(null);
+  const highlightGalleryInputRef = useRef<HTMLInputElement>(null);
+  const highlightGalleryFilesRef = useRef<Map<string, File>>(new Map());
+  const highlightGalleryObjectUrlsRef = useRef<string[]>([]);
+
+  const cleanupHighlightGalleryTemp = () => {
+    highlightGalleryObjectUrlsRef.current.forEach((url) => {
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // ignore
+      }
+    });
+    highlightGalleryObjectUrlsRef.current = [];
+    highlightGalleryFilesRef.current.clear();
+  };
+
+  const readHighlightVideoMetadata = (
+    objectUrl: string
+  ): Promise<{ duration: number; thumbnailUrl?: string }> => {
+    return new Promise((resolve, reject) => {
+      const video = document.createElement('video');
+      video.preload = 'metadata';
+      video.muted = true;
+      video.playsInline = true;
+
+      let settled = false;
+      const cleanupHandlers = () => {
+        video.onloadedmetadata = null;
+        video.onseeked = null;
+        video.onerror = null;
+      };
+
+      video.onloadedmetadata = () => {
+        const duration = Number.isFinite(video.duration) ? video.duration : 0;
+        if (duration > MAX_REEL_DURATION_SECONDS + 0.2) {
+          settled = true;
+          cleanupHandlers();
+          reject(new Error('video_too_long'));
+          return;
+        }
+        if (duration > 0) {
+          video.currentTime = Math.min(0.8, duration / 2);
+        } else {
+          settled = true;
+          cleanupHandlers();
+          resolve({ duration: 5 });
+        }
+      };
+
+      video.onseeked = () => {
+        if (settled) return;
+        settled = true;
+        let thumb: string | undefined;
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = video.videoWidth || 360;
+          canvas.height = video.videoHeight || 640;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+            thumb = canvas.toDataURL('image/jpeg', 0.78);
+          }
+        } catch {
+          thumb = undefined;
+        }
+        cleanupHandlers();
+        resolve({
+          duration: Number.isFinite(video.duration) ? video.duration : 5,
+          thumbnailUrl: thumb,
+        });
+      };
+
+      video.onerror = () => {
+        if (settled) return;
+        settled = true;
+        cleanupHandlers();
+        reject(new Error('invalid_media'));
+      };
+
+      // Fallback if seeked never fires
+      setTimeout(() => {
+        if (!settled && video.readyState >= 1) {
+          settled = true;
+          const duration = Number.isFinite(video.duration) ? video.duration : 5;
+          cleanupHandlers();
+          if (duration > MAX_REEL_DURATION_SECONDS + 0.2) {
+            reject(new Error('video_too_long'));
+          } else {
+            resolve({ duration });
+          }
+        }
+      }, 2500);
+
+      video.src = objectUrl;
+    });
+  };
+
+  const handleHighlightGallerySelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setHighlightError(null);
+    setIsValidatingHighlightMedia(true);
+
+    const addedSlides: StorySlide[] = [];
+    let firstError: string | null = null;
+
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const isVideo = file.type.startsWith('video/');
+      const isImage = file.type.startsWith('image/');
+      if (!isVideo && !isImage) {
+        if (!firstError) firstError = t.profile.highlightModal.invalidMediaError;
+        continue;
+      }
+
+      if (isVideo && file.size > MAX_VIDEO_SIZE_BYTES) {
+        if (!firstError) firstError = t.profile.highlightModal.videoTooLargeError;
+        continue;
+      }
+
+      const objectUrl = URL.createObjectURL(file);
+      try {
+        let durationSec = 5;
+        let thumbUrl: string | undefined;
+
+        if (isVideo) {
+          const meta = await readHighlightVideoMetadata(objectUrl);
+          durationSec = Math.min(MAX_REEL_DURATION_SECONDS, Math.max(5, Math.round(meta.duration || 5)));
+          thumbUrl = meta.thumbnailUrl;
+        }
+
+        const slideId = `gallery-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`;
+        highlightGalleryObjectUrlsRef.current.push(objectUrl);
+        highlightGalleryFilesRef.current.set(slideId, file);
+
+        const now = Date.now();
+        addedSlides.push({
+          id: slideId,
+          mediaUrl: objectUrl,
+          mediaType: isVideo ? 'video' : 'image',
+          duration: durationSec,
+          createdAt: t.profile.highlightModal.galleryBadge,
+          timestamp: now,
+          expiresAt: now + 365 * 24 * 60 * 60 * 1000,
+          cloudinary: thumbUrl
+            ? ({
+                publicId: slideId,
+                secureUrl: objectUrl,
+                optimizedUrl: objectUrl,
+                thumbnailUrl: thumbUrl,
+                resourceType: isVideo ? 'video' : 'image',
+                format: isVideo ? 'mp4' : 'jpg',
+                bytes: file.size,
+                width: 1080,
+                height: 1920,
+                duration: durationSec,
+              })
+            : undefined,
+        });
+      } catch (err: any) {
+        URL.revokeObjectURL(objectUrl);
+        if (!firstError) {
+          firstError =
+            err?.message === 'video_too_long'
+              ? t.profile.highlightModal.videoTooLongError
+              : t.profile.highlightModal.invalidMediaError;
+        }
+      }
+    }
+
+    if (addedSlides.length > 0) {
+      setAvailableHighlightStories((prev) => [...addedSlides, ...prev]);
+      setSelectedHighlightSlideIds((prev) => [
+        ...prev,
+        ...addedSlides.map((s) => s.id).filter((id) => !prev.includes(id)),
+      ]);
+    }
+    if (firstError) {
+      setHighlightError(firstError);
+    }
+    setIsValidatingHighlightMedia(false);
+  };
+
+  const handleOpenCreateHighlightModal = async () => {
+    playClickSound();
+    cleanupHighlightGalleryTemp();
+    setHighlightTitle('');
+    setSelectedHighlightSlideIds([]);
+    setHighlightError(null);
+    setHighlightUploadProgressText(null);
+    setShowCreateHighlightModal(true);
+    setLoadingHighlightStories(true);
+    try {
+      const stories = await getUserAllUploadedStoriesFromFirebase(
+        userProfile.uid || '',
+        userProfile.storyArchive || [],
+        myStorySlides
+      );
+      setAvailableHighlightStories(stories);
+    } catch (err) {
+      console.warn('Failed to load stories for highlight creation:', err);
+      setAvailableHighlightStories(myStorySlides);
+    } finally {
+      setLoadingHighlightStories(false);
+    }
+  };
+
+  const handleToggleHighlightSlide = (slideId: string) => {
+    playClickSound();
+    setHighlightError(null);
+    setSelectedHighlightSlideIds((prev) =>
+      prev.includes(slideId) ? prev.filter((id) => id !== slideId) : [...prev, slideId]
+    );
+  };
+
+  const handleCreateHighlight = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (selectedHighlightSlideIds.length === 0) {
+      setHighlightError(t.profile.highlightModal.selectAtLeastOneError);
+      return;
+    }
+
+    const slideById = new Map(availableHighlightStories.map((s) => [s.id, s]));
+    const selectedSlides = selectedHighlightSlideIds
+      .map((id) => slideById.get(id))
+      .filter((s): s is StorySlide => Boolean(s && s.mediaUrl));
+
+    if (selectedSlides.length === 0) {
+      setHighlightError(t.profile.highlightModal.selectAtLeastOneError);
+      return;
+    }
+
+    setHighlightError(null);
+    setIsSavingHighlight(true);
+
+    try {
+      const gallerySlidesToUpload = selectedSlides.filter((s) =>
+        highlightGalleryFilesRef.current.has(s.id)
+      );
+      let uploadedCount = 0;
+      const finalSlides: StorySlide[] = [];
+
+      for (const slide of selectedSlides) {
+        const localFile = highlightGalleryFilesRef.current.get(slide.id);
+        if (!localFile) {
+          finalSlides.push(slide);
+          continue;
+        }
+
+        uploadedCount += 1;
+        setHighlightUploadProgressText(
+          `${t.profile.highlightModal.uploadingGalleryMedia} (${uploadedCount}/${gallerySlidesToUpload.length})`
+        );
+
+        const cloudResult = await uploadMediaToCloudinary(localFile, {
+          folder: 'stories',
+          resourceType: slide.mediaType,
+          maxDimension: 1080,
+        });
+
+        finalSlides.push({
+          ...slide,
+          mediaUrl: cloudResult.optimizedUrl || cloudResult.secureUrl,
+          duration:
+            slide.mediaType === 'video' && cloudResult.duration
+              ? Math.min(MAX_REEL_DURATION_SECONDS, Math.max(5, Math.round(cloudResult.duration)))
+              : slide.duration,
+          cloudinary: cloudResult,
+        });
+      }
+
+      const coverSlide = finalSlides[0];
+      const coverImageUrl =
+        coverSlide.mediaType === 'video'
+          ? coverSlide.cloudinary?.thumbnailUrl || coverSlide.mediaUrl
+          : coverSlide.mediaUrl;
+
+      const newHighlight: ProfileHighlight = {
+        id: `hl-${Date.now()}`,
+        title: highlightTitle.trim() || t.profile.highlightLabel,
+        image: coverImageUrl,
+        coverType: coverSlide.mediaType === 'video' ? 'video' : 'image',
+        slides: finalSlides,
+        createdAt: Date.now(),
+      };
+
+      onUpdateProfile({
+        highlights: [...(userProfile.highlights || []), newHighlight],
+      });
+      playWinChime();
+      cleanupHighlightGalleryTemp();
+      setHighlightUploadProgressText(null);
+      setIsSavingHighlight(false);
+      setShowCreateHighlightModal(false);
+    } catch (err: any) {
+      console.error('Failed to upload highlight gallery media:', err);
+      setHighlightUploadProgressText(null);
+      setIsSavingHighlight(false);
+      setHighlightError(
+        err?.message || t.profile.highlightModal.invalidMediaError
+      );
+    }
+  };
+
+  const handleOpenHighlight = (h: ProfileHighlight) => {
+    playClickSound();
+    const slides = Array.isArray(h.slides)
+      ? h.slides.filter((s) => Boolean(s && s.mediaUrl))
+      : [];
+    if (slides.length === 0) {
+      setHighlightNotice(t.profile.highlightModal.emptyHighlightNotice);
+      setTimeout(() => setHighlightNotice(null), 2500);
+      return;
+    }
+
+    const coverAvatar =
+      h.coverType === 'video' || slides[0]?.mediaType === 'video'
+        ? slides[0]?.cloudinary?.thumbnailUrl || userProfile.avatarUrl || ''
+        : h.image || userProfile.avatarUrl || '';
+
+    setActiveHighlightStory({
+      id: h.id,
+      userId: userProfile.uid || userProfile.username || 'highlight',
+      username: h.title,
+      userAvatar: coverAvatar,
+      timestamp: h.createdAt || Date.now(),
+      slides,
+      isMyStory: false,
+    });
+  };
 
   const isGuestProfile = Boolean(
     userProfile.isGuest || !userProfile.uid || userProfile.uid === 'guest_user'
@@ -306,46 +675,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <div className="min-w-[64px]" />
         )}
 
-        {/* Center: Golden Crown + Gradient Infinity Logo + "INFINITY" */}
-        <div className="flex flex-col items-center justify-center">
-          <div className="relative flex items-center justify-center">
-            {/* Crown sitting on top */}
-            <span className="absolute -top-3 text-[13px] leading-none select-none drop-shadow">
-              👑
-            </span>
-
-            {/* Gradient Infinity Symbol */}
-            <svg
-              viewBox="0 0 100 50"
-              className="w-8 h-5 drop-shadow-[0_0_8px_rgba(0,255,136,0.5)]"
-              fill="none"
-              xmlns="http://www.w3.org/2000/svg"
-            >
-              <defs>
-                <linearGradient id="infinityGradProfile" x1="0%" y1="0%" x2="100%" y2="0%">
-                  <stop offset="0%" stopColor="#00FF88" />
-                  <stop offset="35%" stopColor="#00E5FF" />
-                  <stop offset="70%" stopColor="#3B82F6" />
-                  <stop offset="100%" stopColor="#A855F7" />
-                </linearGradient>
-              </defs>
-              <path
-                d="M30 10 C15 10 10 25 25 35 C40 45 60 10 75 15 C90 20 90 35 75 40 C60 45 40 10 25 15 C15 20 15 35 30 40 C45 45 60 10 75 15"
-                stroke="url(#infinityGradProfile)"
-                strokeWidth="7"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </div>
-          <span className="text-base font-black tracking-wider bg-gradient-to-r from-[#00FF88] via-[#00E5FF] via-[#3B82F6] to-[#A855F7] bg-clip-text text-transparent leading-tight">
-            INFINITY
-          </span>
-        </div>
+        {/* Center: Crisp Vector Infinity Symbol + "Infinity" */}
+        <InfinityLogo size="sm" />
 
         {/* Right: 👑 Premium pill (if earned), 🔵 Verified badge (if earned), ⚙️ Settings gear */}
         <div className="flex items-center gap-2">
-          {!isGuestProfile && userProfile.isPremium && (
+          {!isGuestProfile && badgeStatus.isPremiumActive && (
             <button
               onClick={() => {
                 playClickSound();
@@ -359,7 +694,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             </button>
           )}
 
-          {!isGuestProfile && userProfile.isBlueTick && (
+          {!isGuestProfile && badgeStatus.isBlueActive && (
             <button
               onClick={() => {
                 playClickSound();
@@ -399,7 +734,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <div
         className="pt-4 pb-4 px-4 flex items-center gap-4 relative"
         style={{
-          background: `radial-gradient(circle at top left, ${getActiveThemeColorHex(userProfile)}30, transparent 65%), #000`,
+          background: `radial-gradient(circle at top left, ${activeThemeHex}30, transparent 65%), #000`,
         }}
       >
         {/* Large Avatar with Theme Color Ring or Royal Gold Ring */}
@@ -420,9 +755,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             className="w-20 h-20 rounded-full p-[2.5px] relative overflow-hidden shadow-md"
             style={{
               background:
-                !isGuestProfile && userProfile.isPremium && userProfile.goldenThemeEnabled
+                !isGuestProfile && badgeStatus.isPremiumActive && userProfile.goldenThemeEnabled
                   ? 'linear-gradient(to top right, #fbbf24, #FFD700, #d97706)'
-                  : getActiveThemeColorHex(userProfile),
+                  : activeThemeHex,
             }}
           >
             {userProfile.avatarUrl ? (
@@ -457,10 +792,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
             <h1 className="text-white font-extrabold text-lg tracking-tight truncate">
               {isGuestProfile ? t.auth.guestTab : (userProfile.name || userProfile.username)}
             </h1>
-            {!isGuestProfile && userProfile.isBlueTick && (
+            {!isGuestProfile && badgeStatus.isBlueActive && (
               <CheckCircle2 size={16} className="fill-[#0095F6] text-white shrink-0" />
             )}
-            {!isGuestProfile && userProfile.isPremium && userProfile.goldenThemeEnabled && (
+            {!isGuestProfile && badgeStatus.isPremiumActive && (
               <Crown size={15} className="fill-[#FFD700] text-[#FFD700] shrink-0" />
             )}
           </div>
@@ -497,7 +832,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {/* ---------------- 3. STATS ROW (Posts | Followers | Following | Total Likes) with vertical dividers ---------------- */}
       <div className="px-4 py-3">
-        <div className="grid grid-cols-4 divide-x divide-zinc-800 text-center items-center py-2 bg-[#090C10] rounded-xl border border-zinc-850/80">
+        <div className="grid grid-cols-4 divide-x divide-white/[0.12] text-center items-center py-2 bg-transparent border-0 outline-none shadow-none">
           {/* 1. Posts */}
           <div className="flex flex-col items-center px-1">
             <p className="text-white font-black text-sm tracking-tight leading-tight">
@@ -628,18 +963,6 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           <span>{t.profile.editProfile}</span>
         </button>
 
-        {/* Invite Friends Button (दोस्त बुलाओ) */}
-        <button
-          onClick={() => {
-            playClickSound();
-            setShowShareModal(true);
-          }}
-          className="flex-1 py-2 px-2 bg-[#082015] hover:bg-[#0d3020] border border-[#00FF88]/40 hover:border-[#00FF88] rounded-full text-white text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition-all shadow-sm"
-        >
-          <Gift size={13} className="text-[#00FF88]" />
-          <span>{t.profile.inviteFriends}</span>
-        </button>
-
         {/* Share Profile Button */}
         <button
           onClick={() => {
@@ -692,19 +1015,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       <div className="px-3 pb-4 pt-1 overflow-x-auto no-scrollbar flex items-center gap-3">
         {!isGuestProfile && (
           <div
-            onClick={() => {
-              playClickSound();
-              const title = window.prompt(t.profile.newHighlight + ':', 'Highlight');
-              if (!title || !title.trim()) return;
-              const newHighlight = {
-                id: `hl-${Date.now()}`,
-                title: title.trim(),
-                image: userProfile.avatarUrl || '',
-              };
-              onUpdateProfile({
-                highlights: [...(userProfile.highlights || []), newHighlight],
-              });
-            }}
+            onClick={handleOpenCreateHighlightModal}
             className="flex flex-col items-center gap-1 shrink-0 cursor-pointer group"
           >
             <div className="relative w-15 h-15 rounded-full p-[2px] bg-zinc-800 border border-zinc-700 flex items-center justify-center group-hover:border-[#00FF88] transition-colors">
@@ -716,36 +1027,64 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           </div>
         )}
 
-        {(userProfile.highlights || []).map((h) => (
-          <div
-            key={h.id}
-            onClick={() => {
-              playClickSound();
-            }}
-            className="flex flex-col items-center gap-1 shrink-0 cursor-pointer group"
-          >
+        {(userProfile.highlights || []).map((h) => {
+          const isVideoCover =
+            h.coverType === 'video' || h.slides?.[0]?.mediaType === 'video';
+          const videoPosterUrl = h.slides?.[0]?.cloudinary?.thumbnailUrl;
+
+          return (
             <div
-              className="relative w-15 h-15 rounded-full p-[2px]"
-              style={{ background: getActiveThemeColorHex(userProfile) }}
+              key={h.id}
+              onClick={() => handleOpenHighlight(h)}
+              className="flex flex-col items-center gap-1 shrink-0 cursor-pointer group"
             >
-              {h.image ? (
-                <img
-                  src={h.image}
-                  alt={h.title}
-                  className="w-full h-full rounded-full object-cover border border-black"
-                />
-              ) : (
-                <div className="w-full h-full rounded-full bg-zinc-900 border border-black flex items-center justify-center">
-                  <User size={20} className="text-zinc-500" />
-                </div>
-              )}
+              <div
+                className="relative w-15 h-15 rounded-full p-[2px]"
+                style={{ background: activeThemeHex }}
+              >
+                {h.image ? (
+                  isVideoCover ? (
+                    videoPosterUrl ? (
+                      <img
+                        src={videoPosterUrl}
+                        alt={h.title}
+                        className="w-full h-full rounded-full object-cover border border-black"
+                      />
+                    ) : (
+                      <video
+                        src={h.image}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full rounded-full object-cover border border-black"
+                      />
+                    )
+                  ) : (
+                    <img
+                      src={h.image}
+                      alt={h.title}
+                      className="w-full h-full rounded-full object-cover border border-black"
+                    />
+                  )
+                ) : (
+                  <div className="w-full h-full rounded-full bg-zinc-900 border border-black flex items-center justify-center">
+                    <User size={20} className="text-zinc-500" />
+                  </div>
+                )}
+              </div>
+              <span className="text-[11px] text-zinc-300 font-medium tracking-tight text-center truncate w-16 group-hover:text-white">
+                {h.title}
+              </span>
             </div>
-            <span className="text-[11px] text-zinc-300 font-medium tracking-tight text-center truncate w-16 group-hover:text-white">
-              {h.title}
-            </span>
-          </div>
-        ))}
+          );
+        })}
       </div>
+
+      {highlightNotice && (
+        <div className="mx-3 mb-3 px-3 py-2 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-zinc-300 text-center animate-fadeIn">
+          {highlightNotice}
+        </div>
+      )}
 
       {/* ---------------- 8. THREE-COLUMN VIDEO GRID (Tight 1px Zero-Margin Instagram Layout) ---------------- */}
       <div className="px-0 pt-0.5 pb-4">
@@ -985,16 +1324,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       {/* Share Profile Modal (WhatsApp, Facebook, Instagram, Telegram, X & More) */}
       {showShareModal && (() => {
         const baseUrl = typeof window !== 'undefined' ? window.location.origin : 'https://infinity.app';
-        const profileShareUrl = `${baseUrl}/?ref=${encodeURIComponent(userProfile.username)}`;
-        const shareMessage = `${t.profile.shareModal.referralShareMsg}\n${profileShareUrl}`;
+        const activeRefValue =
+          !isGuestProfile && userProfile.referralCode
+            ? userProfile.referralCode
+            : userProfile.username;
+        const profileShareUrl = `${baseUrl}/?ref=${encodeURIComponent(activeRefValue)}`;
+        const codeLine =
+          !isGuestProfile && userProfile.referralCode
+            ? `\n${t.profile.shareModal.inviteCode(userProfile.referralCode)}`
+            : '';
+        const shareMessage = `${t.profile.shareModal.referralShareMsg}${codeLine}\n${profileShareUrl}`;
         const encodedUrl = encodeURIComponent(profileShareUrl);
-        const encodedText = encodeURIComponent(`${shareMessage}\n${profileShareUrl}`);
+        const encodedText = encodeURIComponent(shareMessage);
 
         const triggerShareFeedback = async (platformLabel: string) => {
           playClickSound();
           try {
             if (navigator.clipboard) {
-              await navigator.clipboard.writeText(`${shareMessage}\n${profileShareUrl}`);
+              await navigator.clipboard.writeText(shareMessage);
             }
           } catch {
             // ignore clipboard errors
@@ -1016,6 +1363,24 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           setShareToast(t.profile.shareModal.linkCopiedToast);
           setTimeout(() => {
             setCopiedProfileLink(false);
+            setShareToast(null);
+          }, 2500);
+        };
+
+        const handleCopyReferralCodeOnly = async () => {
+          if (!userProfile.referralCode) return;
+          playClickSound();
+          try {
+            if (navigator.clipboard) {
+              await navigator.clipboard.writeText(userProfile.referralCode);
+            }
+          } catch {
+            // ignore
+          }
+          setCopiedCode(true);
+          setShareToast(t.profile.shareModal.codeCopiedToast);
+          setTimeout(() => {
+            setCopiedCode(false);
             setShareToast(null);
           }, 2500);
         };
@@ -1093,20 +1458,42 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                     <span className="text-xs font-bold text-white truncate">
                       @{isGuestProfile ? 'guest' : userProfile.username}
                     </span>
-                    {!isGuestProfile && userProfile.isBlueTick && (
-                      <CheckCircle2 size={12} className="text-sky-400 shrink-0" />
+                    {!isGuestProfile && badgeStatus.isBlueActive && (
+                      <CheckCircle2 size={12} className="text-[#0095F6] shrink-0" />
                     )}
                   </div>
                   <p className="text-[11px] text-zinc-400 truncate">
                     {t.profile.shareModal.creatorFollowers(formatMetricNumber(realFollowersCount))}
                   </p>
-                  {!isGuestProfile && userProfile.referralCode && (
-                    <span className="inline-block mt-0.5 text-[10px] font-bold text-[#00FF88]">
-                      {t.profile.shareModal.inviteCode(userProfile.referralCode)}
-                    </span>
-                  )}
                 </div>
               </div>
+
+              {/* Dedicated 6-Digit Referral Code & Link Box */}
+              {!isGuestProfile && userProfile.referralCode && (
+                <div className="p-3 rounded-2xl bg-black border border-[#00FF88]/35 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <p className="text-[10px] text-zinc-400 font-semibold">
+                        {t.profile.shareModal.referralCodeBoxLabel}
+                      </p>
+                      <p className="text-lg font-black font-mono tracking-widest text-[#00FF88]">
+                        {userProfile.referralCode}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyReferralCodeOnly}
+                      className="px-3 py-1.5 rounded-xl bg-[#00FF88] hover:bg-[#00e57a] text-black text-xs font-extrabold flex items-center gap-1.5 active:scale-95 transition-all"
+                    >
+                      {copiedCode ? <Check size={13} className="stroke-[3]" /> : <Copy size={13} />}
+                      <span>{copiedCode ? t.profile.shareModal.copied : t.profile.shareModal.copyCode}</span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] font-mono text-zinc-400 truncate border-t border-zinc-800 pt-1.5">
+                    {profileShareUrl}
+                  </p>
+                </div>
+              )}
 
               {/* Social Apps Grid */}
               <div>
@@ -1508,9 +1895,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   <button
                     onClick={() => {
                       playClickSound();
-                      const refUrl = userProfile.referralCode
-                        ? `https://infinity.app/join?ref=${encodeURIComponent(userProfile.referralCode)}`
-                        : 'https://infinity.app';
+                      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://infinity.app';
+                      const refVal = userProfile.referralCode || userProfile.username || '';
+                      const refUrl = refVal
+                        ? `${origin}/?ref=${encodeURIComponent(refVal)}`
+                        : origin;
                       navigator.clipboard?.writeText(refUrl);
                       setCopiedReferral(true);
                       setTimeout(() => setCopiedReferral(false), 2000);
@@ -1538,18 +1927,140 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       )}
 
       {/* ---------------- 11. BLUE TICK & PREMIUM MILESTONE MODAL ---------------- */}
-      {showMilestoneModal && (
+      {showMilestoneModal && (() => {
+        const blueReq = Math.max(1, rewardsConfig.blueBadgeReferralsRequired);
+        const premReq = Math.max(1, rewardsConfig.premiumBadgeReferralsRequired);
+        const currentRefs = Math.max(0, userProfile.successfulReferrals || 0);
+
+        return (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn select-none">
+            <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 shadow-2xl animate-scaleUp space-y-4">
+              <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
+                <div className="flex items-center gap-2">
+                  <Crown size={18} className="text-[#FFD700]" />
+                  <h3 className="text-sm font-bold text-white">{t.profile.milestoneModal.title}</h3>
+                </div>
+                <button
+                  onClick={() => {
+                    playClickSound();
+                    setShowMilestoneModal(false);
+                  }}
+                  className="text-zinc-400 hover:text-white p-1"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              {/* Blue Tick Milestone */}
+              <div className="p-3.5 bg-gradient-to-r from-blue-950/50 via-zinc-900 to-black border border-[#0095F6]/40 rounded-xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 size={18} className="fill-[#0095F6] text-white" />
+                    <span className="text-xs font-bold text-white">{t.profile.milestoneModal.blueTickTitle}</span>
+                  </div>
+                  <span className="text-[10px] font-bold bg-[#0095F6]/20 text-[#0095F6] px-2 py-0.5 rounded-full">
+                    {badgeStatus.isBlueActive
+                      ? t.settings.badgesRewardsModal.remainingDaysLabel(badgeStatus.blueRemainingDays)
+                      : t.profile.milestoneModal.completedOf(Math.min(currentRefs, blueReq), blueReq)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-blue-200 font-semibold leading-relaxed">
+                    {t.profile.milestoneModal.blueTickRule}
+                  </p>
+                  <span className="text-[9px] bg-blue-500/20 text-[#0095F6] px-2 py-0.5 rounded-full font-bold">
+                    {t.profile.milestoneModal.validity31Days}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  {t.profile.milestoneModal.blueTickDesc}
+                </p>
+                <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
+                  <div
+                    className="bg-[#0095F6] h-full rounded-full transition-all duration-500"
+                    style={{ width: `${badgeStatus.isBlueActive ? 100 : Math.min((currentRefs / blueReq) * 100, 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              {/* Premium Milestone */}
+              <div className="p-3.5 bg-gradient-to-r from-amber-950/50 via-zinc-900 to-black border border-amber-500/50 rounded-xl space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Crown size={18} className="fill-[#FFD700] text-[#FFD700]" />
+                    <span className="text-xs font-bold text-white">{t.profile.milestoneModal.vipTitle}</span>
+                  </div>
+                  <span className="text-[10px] font-bold bg-amber-500/20 text-[#FFD700] px-2 py-0.5 rounded-full">
+                    {badgeStatus.isPremiumActive
+                      ? t.settings.badgesRewardsModal.remainingDaysLabel(badgeStatus.premiumRemainingDays)
+                      : t.profile.milestoneModal.completedOf(Math.min(currentRefs, premReq), premReq)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <p className="text-xs text-amber-200 font-semibold leading-relaxed">
+                    {t.profile.milestoneModal.vipRule}
+                  </p>
+                  <span className="text-[9px] bg-amber-500/20 text-[#FFD700] px-2 py-0.5 rounded-full font-bold">
+                    {t.profile.milestoneModal.validity31Days}
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-400">
+                  {t.profile.milestoneModal.vipDesc}
+                </p>
+                <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
+                  <div
+                    className="bg-gradient-to-r from-amber-500 to-[#FFD700] h-full rounded-full transition-all duration-500"
+                    style={{ width: `${badgeStatus.isPremiumActive ? 100 : Math.min((currentRefs / premReq) * 100, 100)}%` }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                {onOpenBadgesRewards && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playClickSound();
+                      setShowMilestoneModal(false);
+                      onOpenBadgesRewards();
+                    }}
+                    className="w-full py-2.5 bg-[#00FF88] hover:bg-[#00e57a] text-black text-xs font-extrabold rounded-xl active:scale-95 transition-all"
+                  >
+                    {t.profile.milestoneModal.openRewardsBtn}
+                  </button>
+                )}
+                <button
+                  onClick={() => setShowMilestoneModal(false)}
+                  className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl"
+                >
+                  {t.profile.milestoneModal.closeBtn}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ---------------- 12. CREATE HIGHLIGHT MODAL (SELECT FROM UPLOADED STORIES) ---------------- */}
+      {showCreateHighlightModal && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4 animate-fadeIn select-none">
-          <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 shadow-2xl animate-scaleUp space-y-4">
+          <form
+            onSubmit={handleCreateHighlight}
+            className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 shadow-2xl animate-scaleUp space-y-4"
+          >
             <div className="flex items-center justify-between pb-2 border-b border-zinc-800">
               <div className="flex items-center gap-2">
-                <Crown size={18} className="text-[#FFD700]" />
-                <h3 className="text-sm font-bold text-white">{t.profile.milestoneModal.title}</h3>
+                <Sparkles size={16} className="text-[#00FF88]" />
+                <h3 className="text-sm font-bold text-white">
+                  {t.profile.highlightModal.createTitle}
+                </h3>
               </div>
               <button
+                type="button"
                 onClick={() => {
                   playClickSound();
-                  setShowMilestoneModal(false);
+                  cleanupHighlightGalleryTemp();
+                  setShowCreateHighlightModal(false);
                 }}
                 className="text-zinc-400 hover:text-white p-1"
               >
@@ -1557,77 +2068,231 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </button>
             </div>
 
-            {/* Blue Tick Milestone */}
-            <div className="p-3.5 bg-gradient-to-r from-blue-950/50 via-zinc-900 to-black border border-[#0095F6]/40 rounded-xl space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <CheckCircle2 size={18} className="fill-[#0095F6] text-white" />
-                  <span className="text-xs font-bold text-white">{t.profile.milestoneModal.blueTickTitle}</span>
-                </div>
-                <span className="text-[10px] font-bold bg-[#0095F6]/20 text-[#0095F6] px-2 py-0.5 rounded-full">
-                  {t.profile.milestoneModal.completedOf(Math.min(Math.max(0, userProfile.successfulReferrals || 0), 3), 3)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <p className="text-xs text-blue-200 font-semibold leading-relaxed">
-                  {t.profile.milestoneModal.blueTickRule}
-                </p>
-                <span className="text-[9px] bg-blue-500/20 text-[#0095F6] px-2 py-0.5 rounded-full font-bold">
-                  {t.profile.milestoneModal.validity31Days}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                {t.profile.milestoneModal.blueTickDesc}
-              </p>
-              <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
-                <div
-                  className="bg-[#0095F6] h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min((Math.max(0, userProfile.successfulReferrals || 0) / 3) * 100, 100)}%` }}
-                />
-              </div>
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-zinc-300 block">
+                {t.profile.highlightModal.nameLabel}
+              </label>
+              <input
+                type="text"
+                value={highlightTitle}
+                onChange={(e) => setHighlightTitle(e.target.value)}
+                maxLength={24}
+                placeholder={t.profile.highlightModal.namePlaceholder}
+                className="w-full bg-zinc-900 border border-zinc-800 focus:border-[#00FF88] rounded-xl px-3.5 py-2.5 text-sm text-white placeholder-zinc-500 focus:outline-none transition-colors"
+              />
             </div>
 
-            {/* VIP Milestone */}
-            <div className="p-3.5 bg-gradient-to-r from-amber-950/50 via-zinc-900 to-black border border-amber-500/50 rounded-xl space-y-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <Crown size={18} className="fill-[#FFD700] text-[#FFD700]" />
-                  <span className="text-xs font-bold text-white">{t.profile.milestoneModal.vipTitle}</span>
-                </div>
-                <span className="text-[10px] font-bold bg-amber-500/20 text-[#FFD700] px-2 py-0.5 rounded-full">
-                  {t.profile.milestoneModal.completedOf(Math.min(Math.max(0, userProfile.successfulReferrals || 0), 6), 6)}
-                </span>
-              </div>
-              <div className="flex items-center justify-between">
-                <p className="text-xs text-amber-200 font-semibold leading-relaxed">
-                  {t.profile.milestoneModal.vipRule}
-                </p>
-                <span className="text-[9px] bg-amber-500/20 text-[#FFD700] px-2 py-0.5 rounded-full font-bold">
-                  {t.profile.milestoneModal.validity31Days}
-                </span>
-              </div>
-              <p className="text-[11px] text-zinc-400">
-                {t.profile.milestoneModal.vipDesc}
-              </p>
-              <div className="w-full bg-zinc-800 h-2 rounded-full overflow-hidden">
-                <div
-                  className="bg-gradient-to-r from-amber-500 to-[#FFD700] h-full rounded-full transition-all duration-500"
-                  style={{ width: `${Math.min((Math.max(0, userProfile.successfulReferrals || 0) / 6) * 100, 100)}%` }}
-                />
-              </div>
-            </div>
+            <input
+              ref={highlightGalleryInputRef}
+              type="file"
+              accept="image/*,video/*"
+              multiple
+              onChange={handleHighlightGallerySelect}
+              className="hidden"
+            />
 
-            <div>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-zinc-300">
+                  {t.profile.highlightModal.selectStoriesOrGalleryLabel}
+                </span>
+                {selectedHighlightSlideIds.length > 0 && (
+                  <span className="text-[11px] font-bold text-[#00FF88]">
+                    {t.profile.highlightModal.selectedCount(selectedHighlightSlideIds.length)}
+                  </span>
+                )}
+              </div>
+
               <button
-                onClick={() => setShowMilestoneModal(false)}
-                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl"
+                type="button"
+                disabled={isValidatingHighlightMedia || isSavingHighlight}
+                onClick={() => {
+                  playClickSound();
+                  highlightGalleryInputRef.current?.click();
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 hover:border-[#00FF88]/70 text-xs font-bold text-white flex items-center justify-center gap-2 transition-colors disabled:opacity-60"
               >
-                {t.profile.milestoneModal.closeBtn}
+                {isValidatingHighlightMedia ? (
+                  <>
+                    <Loader2 size={14} className="text-[#00FF88] animate-spin" />
+                    <span>{t.profile.highlightModal.galleryChecking}</span>
+                  </>
+                ) : (
+                  <>
+                    <ImagePlus size={14} className="text-[#00FF88]" />
+                    <span>{t.profile.highlightModal.addFromGalleryBtn}</span>
+                  </>
+                )}
               </button>
+
+              {loadingHighlightStories ? (
+                <div className="py-10 flex flex-col items-center justify-center gap-2 bg-zinc-900/60 border border-zinc-800 rounded-xl">
+                  <Loader2 size={20} className="text-[#00FF88] animate-spin" />
+                  <span className="text-xs text-zinc-400">
+                    {t.profile.highlightModal.loadingStories}
+                  </span>
+                </div>
+              ) : availableHighlightStories.length === 0 ? (
+                <div className="py-6 px-4 flex flex-col items-center text-center gap-2.5 bg-zinc-900/60 border border-zinc-800 rounded-xl">
+                  <div className="w-10 h-10 rounded-full bg-zinc-800 flex items-center justify-center">
+                    <Film size={18} className="text-zinc-400" />
+                  </div>
+                  <p className="text-xs font-bold text-white">
+                    {t.profile.highlightModal.noStoriesTitle}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 leading-relaxed">
+                    {t.profile.highlightModal.noStoriesDesc}
+                  </p>
+                  {onOpenStoryCreate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playClickSound();
+                        cleanupHighlightGalleryTemp();
+                        setShowCreateHighlightModal(false);
+                        onOpenStoryCreate();
+                      }}
+                      className="mt-1 px-4 py-2 rounded-xl bg-[#00FF88] text-black text-xs font-bold hover:opacity-90 transition-opacity"
+                    >
+                      {t.profile.highlightModal.addStoryBtn}
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-0.5">
+                  {availableHighlightStories.map((slide) => {
+                    const selectedIdx = selectedHighlightSlideIds.indexOf(slide.id);
+                    const isSelected = selectedIdx >= 0;
+                    const thumbUrl = slide.cloudinary?.thumbnailUrl;
+
+                    return (
+                      <button
+                        key={slide.id}
+                        type="button"
+                        onClick={() => handleToggleHighlightSlide(slide.id)}
+                        className={`relative aspect-[9/14] rounded-xl overflow-hidden bg-zinc-900 border transition-all text-left ${
+                          isSelected
+                            ? 'border-[#00FF88] ring-2 ring-[#00FF88]/70'
+                            : 'border-zinc-800 hover:border-zinc-600'
+                        }`}
+                      >
+                        {slide.mediaType === 'video' ? (
+                          thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={slide.caption || 'Story'}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <video
+                              src={slide.mediaUrl}
+                              muted
+                              playsInline
+                              preload="metadata"
+                              className="w-full h-full object-cover"
+                            />
+                          )
+                        ) : (
+                          <img
+                            src={slide.mediaUrl}
+                            alt={slide.caption || 'Story'}
+                            className="w-full h-full object-cover"
+                          />
+                        )}
+
+                        <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/30 pointer-events-none" />
+
+                        {/* Selection badge */}
+                        <div
+                          className={`absolute top-1.5 right-1.5 w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold transition-colors ${
+                            isSelected
+                              ? 'bg-[#00FF88] text-black'
+                              : 'bg-black/60 border border-white/50 text-transparent'
+                          }`}
+                        >
+                          {isSelected ? selectedIdx + 1 : <Check size={10} />}
+                        </div>
+
+                        {/* Video indicator */}
+                        {slide.mediaType === 'video' && (
+                          <div className="absolute bottom-1.5 left-1.5 px-1.5 h-5 rounded-full bg-black/70 flex items-center gap-1">
+                            <Play size={9} className="text-white fill-white" />
+                            {typeof slide.duration === 'number' && slide.duration > 5 && (
+                              <span className="text-[9px] text-white font-semibold">
+                                {slide.duration}s
+                              </span>
+                            )}
+                          </div>
+                        )}
+
+                        {slide.caption && (
+                          <span
+                            className={`absolute bottom-1.5 left-1.5 right-1.5 text-[9px] text-white/90 font-medium truncate ${
+                              slide.mediaType === 'video' ? 'pl-10' : ''
+                            }`}
+                          >
+                            {slide.caption}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-          </div>
+
+            {highlightUploadProgressText && (
+              <div className="flex items-center gap-2 text-xs text-[#00FF88] font-medium">
+                <Loader2 size={13} className="animate-spin shrink-0" />
+                <span>{highlightUploadProgressText}</span>
+              </div>
+            )}
+
+            {highlightError && (
+              <p className="text-xs text-red-400 font-medium">{highlightError}</p>
+            )}
+
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingHighlight}
+                onClick={() => {
+                  playClickSound();
+                  cleanupHighlightGalleryTemp();
+                  setShowCreateHighlightModal(false);
+                }}
+                className="flex-1 py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl transition-colors disabled:opacity-60"
+              >
+                {t.common.cancel}
+              </button>
+              {availableHighlightStories.length > 0 && (
+                <button
+                  type="submit"
+                  disabled={isSavingHighlight || isValidatingHighlightMedia}
+                  className={`flex-1 py-2.5 rounded-xl text-xs font-bold transition-opacity disabled:opacity-60 ${
+                    selectedHighlightSlideIds.length > 0
+                      ? 'bg-[#00FF88] text-black hover:opacity-90'
+                      : 'bg-zinc-800 text-zinc-400'
+                  }`}
+                >
+                  {isSavingHighlight
+                    ? t.profile.highlightModal.savingBtn
+                    : t.profile.highlightModal.createBtn}
+                </button>
+              )}
+            </div>
+          </form>
         </div>
       )}
+
+      {/* ---------------- 13. HIGHLIGHT STORY VIEWER ---------------- */}
+      <StoryViewerModal
+        stories={activeHighlightStory ? [activeHighlightStory] : []}
+        initialStoryIndex={0}
+        isOpen={Boolean(activeHighlightStory)}
+        onClose={() => setActiveHighlightStory(null)}
+        currentUserUid={userProfile.uid}
+      />
     </div>
   );
 };

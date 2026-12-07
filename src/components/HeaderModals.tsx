@@ -18,9 +18,11 @@ import {
   Ban,
   Lock,
   Video,
+  Crown,
 } from 'lucide-react';
 import { ReelItem, UserProfile, NotificationItem, FollowListUser, FollowRequestItem } from '../types';
 import { playClickSound } from '../utils/audio';
+import { getActiveThemeColorHex, getEffectiveBadgeStatus } from '../utils/theme';
 import {
   searchReelsAndUsersInFirebase,
   getUserReelsFromFirebase,
@@ -739,27 +741,35 @@ export const SearchModal: React.FC<SearchModalProps> = ({
               <div className="flex-1 overflow-y-auto no-scrollbar">
                 {/* User Info Card */}
                 <div className="p-4 border-b border-zinc-800/80 space-y-3">
-                  <div className="flex items-center gap-3.5">
-                    <img
-                      src={
-                        selectedUser.avatarUrl ||
-                        `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
-                          selectedUser.username
-                        )}`
-                      }
-                      alt={selectedUser.name}
-                      className="w-16 h-16 rounded-full object-cover border-2 border-[#00FF88]/70 shrink-0 bg-zinc-900"
-                    />
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <h3 className="text-sm font-extrabold text-white truncate">
-                          {selectedUser.name || selectedUser.username}
-                        </h3>
-                        {selectedUser.isBlueTick && (
-                          <CheckCircle2 size={14} className="fill-[#0095F6] text-white shrink-0" />
-                        )}
-                      </div>
-                      <p className="text-xs text-zinc-400 truncate">@{selectedUser.username}</p>
+                  {(() => {
+                    const selectedBadge = getEffectiveBadgeStatus(selectedUser);
+                    const selectedThemeHex = getActiveThemeColorHex(selectedUser);
+                    return (
+                      <div className="flex items-center gap-3.5">
+                        <img
+                          src={
+                            selectedUser.avatarUrl ||
+                            `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
+                              selectedUser.username
+                            )}`
+                          }
+                          alt={selectedUser.name}
+                          className="w-16 h-16 rounded-full object-cover border-2 shrink-0 bg-zinc-900"
+                          style={{ borderColor: selectedThemeHex }}
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <h3 className="text-sm font-extrabold text-white truncate">
+                              {selectedUser.name || selectedUser.username}
+                            </h3>
+                            {selectedBadge.isBlueActive && (
+                              <CheckCircle2 size={14} className="fill-[#0095F6] text-white shrink-0" />
+                            )}
+                            {selectedBadge.isPremiumActive && (
+                              <Crown size={14} className="fill-[#FFD700] text-[#FFD700] shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-xs text-zinc-400 truncate">@{selectedUser.username}</p>
 
                       {canViewSelectedUserPrivateContent && (
                         <div className="flex items-center gap-4 mt-2 text-[11px]">
@@ -793,6 +803,8 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                       )}
                     </div>
                   </div>
+                    );
+                  })()}
 
                   {selectedUser.bio && (
                     <p className="text-xs text-zinc-300 leading-relaxed whitespace-pre-line">
@@ -1155,10 +1167,16 @@ export const SearchModal: React.FC<SearchModalProps> = ({
                                 <span className="text-xs font-bold text-white truncate">
                                   {user.name || user.username}
                                 </span>
-                                {user.isBlueTick && (
+                                {getEffectiveBadgeStatus(user).isBlueActive && (
                                   <CheckCircle2
                                     size={12}
                                     className="fill-[#0095F6] text-white shrink-0"
+                                  />
+                                )}
+                                {getEffectiveBadgeStatus(user).isPremiumActive && (
+                                  <Crown
+                                    size={12}
+                                    className="fill-[#FFD700] text-[#FFD700] shrink-0"
                                   />
                                 )}
                               </div>

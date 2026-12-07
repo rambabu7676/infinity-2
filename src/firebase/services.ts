@@ -472,6 +472,104 @@ export async function getSeenStoriesFromFirebase(
   }
 }
 
+export async function archiveUserStorySlideInFirebase(
+  profile: UserProfile,
+  slide: StorySlide
+): Promise<StorySlide[]> {
+  const uid = profile.uid;
+  const existing = Array.isArray(profile.storyArchive) ? profile.storyArchive : [];
+  if (!uid || profile.isGuest || uid === 'guest_user' || !slide?.id || !slide?.mediaUrl) {
+    return existing;
+  }
+
+  const sanitizedIncoming = sanitizeSlidesForFirestore([slide])[0];
+  const byId = new Map<string, StorySlide>();
+  if (sanitizedIncoming) {
+    byId.set(sanitizedIncoming.id, sanitizedIncoming);
+  }
+  for (const item of existing) {
+    if (item?.id && item?.mediaUrl && !byId.has(item.id)) {
+      byId.set(item.id, item);
+    }
+  }
+
+  const nextArchive = Array.from(byId.values())
+    .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0))
+    .slice(0, 50);
+
+  const safeUsername = (profile.username || '').trim() || uid;
+  const now = Date.now();
+  try {
+    await setDoc(
+      doc(db, 'users', uid),
+      {
+        username: safeUsername,
+        storyArchive: nextArchive,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+    if (profile.username && profile.username !== uid) {
+      await setDoc(
+        doc(db, 'users', profile.username),
+        {
+          username: safeUsername,
+          storyArchive: nextArchive,
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+  } catch (err) {
+    console.warn('Failed to archive story slide in Firebase:', err);
+  }
+
+  return nextArchive;
+}
+
+export async function getUserAllUploadedStoriesFromFirebase(
+  uid: string,
+  localArchive: StorySlide[] = [],
+  localActiveSlides: StorySlide[] = []
+): Promise<StorySlide[]> {
+  const byId = new Map<string, StorySlide>();
+
+  const addSlides = (slides?: StorySlide[]) => {
+    if (!Array.isArray(slides)) return;
+    for (const s of slides) {
+      if (s && s.id && s.mediaUrl && !byId.has(s.id)) {
+        byId.set(s.id, s);
+      }
+    }
+  };
+
+  addSlides(localActiveSlides);
+  addSlides(localArchive);
+
+  if (uid && uid !== 'guest_user') {
+    try {
+      const [userSnap, storySnap] = await Promise.all([
+        getDoc(doc(db, 'users', uid)),
+        getDoc(doc(db, 'stories', uid)),
+      ]);
+      if (userSnap.exists()) {
+        const userData = userSnap.data() as Partial<UserProfile>;
+        addSlides(userData?.storyArchive);
+      }
+      if (storySnap.exists()) {
+        const storyData = storySnap.data() as Partial<StoryItem>;
+        addSlides(storyData?.slides);
+      }
+    } catch (err) {
+      console.warn('Failed to load user uploaded stories from Firebase:', err);
+    }
+  }
+
+  return Array.from(byId.values()).sort(
+    (a, b) => (b.timestamp || 0) - (a.timestamp || 0)
+  );
+}
+
 // ======================== POSTS (GALLERY PHOTOS / VIDEOS) ========================
 export interface PostItem {
   id: string;
@@ -635,17 +733,75 @@ export function subscribeToCreatorLikesInFirebase(
 }
 
 // ======================== USER PROFILES ========================
+const PROTECTED_REWARD_PROFILE_KEYS = new Set([
+  'isBlueTick',
+  'isPremium',
+  'successfulReferrals',
+  'totalLifetimeReferrals',
+  'blueBadgeActivatedAt',
+  'blueBadgeExpiresAt',
+  'premiumActivatedAt',
+  'premiumBadgeExpiresAt',
+  'badgeExpiryDate',
+  'blueBadgeClaimCount',
+  'premiumBadgeClaimCount',
+]);
+
+function stripUndefinedFields<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val !== undefined) {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
 export async function saveUserProfileToFirebase(profile: UserProfile): Promise<void> {
   if (!profile || profile.isGuest || profile.uid === 'guest_user') return;
   try {
     const docId = profile.uid || profile.username;
     if (!docId || docId === 'guest_user') return;
+
+    const now = Date.now();
+    const cleaned = stripUndefinedFields(profile as unknown as Record<string, unknown>);
+    const safeUpdatePayload: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(cleaned)) {
+      if (!PROTECTED_REWARD_PROFILE_KEYS.has(key)) {
+        safeUpdatePayload[key] = val;
+      }
+    }
+    const safeCreatePayload: Record<string, unknown> = {
+      ...safeUpdatePayload,
+      isBlueTick: false,
+      isPremium: false,
+      successfulReferrals: 0,
+      totalLifetimeReferrals: 0,
+      blueBadgeClaimCount: 0,
+      premiumBadgeClaimCount: 0,
+    };
+
     const userRef = doc(db, 'users', docId);
-    await setDoc(userRef, { ...profile, updatedAt: Date.now() }, { merge: true });
+    const primarySnap = await getDoc(userRef).catch(() => null);
+    if (primarySnap && primarySnap.exists()) {
+      await setDoc(userRef, { ...safeUpdatePayload, updatedAt: now }, { merge: true });
+    } else {
+      await setDoc(userRef, { ...safeCreatePayload, createdAt: now, updatedAt: now }, { merge: true });
+    }
 
     // Also mirror to username if saving by uid for handle discovery
-    if (profile.uid && profile.username) {
-      await setDoc(doc(db, 'users', profile.username), { ...profile, updatedAt: Date.now() }, { merge: true });
+    if (profile.uid && profile.username && profile.username !== docId) {
+      try {
+        const mirrorRef = doc(db, 'users', profile.username);
+        const mirrorSnap = await getDoc(mirrorRef).catch(() => null);
+        if (mirrorSnap && mirrorSnap.exists()) {
+          await setDoc(mirrorRef, { ...safeUpdatePayload, updatedAt: now }, { merge: true });
+        } else {
+          await setDoc(mirrorRef, { ...safeCreatePayload, createdAt: now, updatedAt: now }, { merge: true });
+        }
+      } catch (mirrorErr) {
+        console.warn('Could not sync username mirror profile doc:', mirrorErr);
+      }
     }
   } catch (err) {
     console.error('Failed to save user profile to Firebase:', err);
@@ -801,10 +957,38 @@ export function checkDailyVideoUploadQuota(
   return { allowed: true, stats: normalized };
 }
 
-export function getDailyVideoQuotaExceededMessage(isHi: boolean): string {
+export function getDailyVideoQuotaExceededMessage(
+  isHi: boolean,
+  reason?: 'count_limit' | 'size_limit',
+  stats?: DailyVideoUploadStats | null,
+  candidateBytes = 0
+): string {
+  if (reason === 'count_limit') {
+    return isHi
+      ? `आज के ${DAILY_MAX_VIDEO_UPLOADS} वीडियो डालने की सीमा पूरी हो चुकी है। एक दिन में अधिकतम ${DAILY_MAX_VIDEO_UPLOADS} वीडियो ही डाले जा सकते हैं।`
+      : `Daily limit of ${DAILY_MAX_VIDEO_UPLOADS} videos reached. You can upload up to ${DAILY_MAX_VIDEO_UPLOADS} videos per day.`;
+  }
+
+  if (reason === 'size_limit') {
+    const normalized = normalizeDailyVideoUploadStats(stats);
+    const remainingMB = Math.max(
+      0,
+      (DAILY_MAX_VIDEO_UPLOAD_BYTES - normalized.totalBytes) / (1024 * 1024)
+    );
+    if (normalized.totalBytes >= DAILY_MAX_VIDEO_UPLOAD_BYTES || candidateBytes <= 0) {
+      return isHi
+        ? `आज की कुल ${DAILY_MAX_VIDEO_UPLOAD_MB} MB वीडियो साइज़ सीमा पूरी हो चुकी है। सभी वीडियो मिलाकर कुल साइज़ ${DAILY_MAX_VIDEO_UPLOAD_MB} MB से ज़्यादा नहीं हो सकता।`
+        : `Daily total size limit of ${DAILY_MAX_VIDEO_UPLOAD_MB} MB reached. Total videos per day cannot exceed ${DAILY_MAX_VIDEO_UPLOAD_MB} MB.`;
+    }
+    const candidateMB = candidateBytes / (1024 * 1024);
+    return isHi
+      ? `आज की कुल ${DAILY_MAX_VIDEO_UPLOAD_MB} MB वीडियो साइज़ सीमा पार हो रही है। यह वीडियो ${candidateMB.toFixed(1)} MB का है, जबकि आज केवल ${remainingMB.toFixed(1)} MB बाकी है।`
+      : `This ${candidateMB.toFixed(1)} MB video exceeds today's ${DAILY_MAX_VIDEO_UPLOAD_MB} MB total limit (only ${remainingMB.toFixed(1)} MB remaining today).`;
+  }
+
   return isHi
-    ? 'आज की अपलोड सीमा पूरी हो गई। कल फिर कोशिश करें।'
-    : "Today's upload limit has been reached. Please try again tomorrow.";
+    ? `आज की वीडियो अपलोड सीमा (${DAILY_MAX_VIDEO_UPLOADS} वीडियो / ${DAILY_MAX_VIDEO_UPLOAD_MB} MB) पूरी हो चुकी है।`
+    : `Today's video upload limit (${DAILY_MAX_VIDEO_UPLOADS} videos / ${DAILY_MAX_VIDEO_UPLOAD_MB} MB) has been reached.`;
 }
 
 export async function getDailyVideoUploadsFromFirebase(
@@ -1000,6 +1184,17 @@ export async function updateUserProfileDetailsInFirebase(
     // Release old username claim and stale mirror doc if username changed
     const oldUsername = currentProfile.username;
     if (oldUsername && oldUsername !== cleanUsername) {
+      if (currentProfile.referralCode && /^\d{6}$/.test(currentProfile.referralCode)) {
+        try {
+          await setDoc(
+            doc(db, 'referralCodes', currentProfile.referralCode),
+            { username: cleanUsername },
+            { merge: true }
+          );
+        } catch {
+          // ignore optional index sync failure
+        }
+      }
       try {
         const oldClaimRef = doc(db, 'usernames', oldUsername);
         const oldClaimSnap = await getDoc(oldClaimRef);

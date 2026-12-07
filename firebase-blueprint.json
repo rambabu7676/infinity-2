@@ -112,7 +112,19 @@
         "isAccountHidden": { "type": "boolean" },
         "isPrivate": { "type": "boolean" },
         "preferredLanguage": { "type": "string", "enum": ["hi", "en"] },
+        "referralCode": { "type": "string", "pattern": "^[0-9]{6}$" },
+        "successfulReferrals": { "type": "number" },
+        "totalLifetimeReferrals": { "type": "number" },
         "referredBy": { "type": "string", "description": "Username of the friend who invited/referred this user" },
+        "referredByCode": { "type": "string", "description": "6-digit referral code used at signup" },
+        "blueBadgeActivatedAt": { "type": ["number", "null"] },
+        "blueBadgeExpiresAt": { "type": ["number", "null"] },
+        "premiumActivatedAt": { "type": ["number", "null"] },
+        "premiumBadgeExpiresAt": { "type": ["number", "null"] },
+        "blueBadgeClaimCount": { "type": "number" },
+        "premiumBadgeClaimCount": { "type": "number" },
+        "highlights": { "type": "array", "description": "User profile story highlights" },
+        "storyArchive": { "type": "array", "description": "Archive of user's uploaded story slides for highlight creation" },
         "dailyVideoUploads": {
           "type": "object",
           "description": "Daily video upload quota tracking (date YYYY-MM-DD, count, totalBytes, totalMB)",
@@ -367,6 +379,113 @@
         "createdAt": { "type": "number" }
       },
       "required": ["id", "requesterUid", "targetUid", "targetUsername", "createdAt"]
+    },
+    "ReferralCodeIndex": {
+      "title": "ReferralCodeIndex",
+      "description": "Unique 6-digit referral code reservation mapped to user uid and username",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "pattern": "^[0-9]{6}$" },
+        "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["code", "uid", "username", "createdAt"]
+    },
+    "PhoneAccountLock": {
+      "title": "PhoneAccountLock",
+      "description": "Enforces one account per verified mobile phone number",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string" },
+        "phoneNumber": { "type": "string" },
+        "uid": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["phoneKey", "phoneNumber", "uid", "createdAt"]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Verified referral event keyed by referred user UID",
+      "type": "object",
+      "properties": {
+        "referredUid": { "type": "string" },
+        "referredUsername": { "type": "string" },
+        "referredPhoneKey": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "referrerUsername": { "type": "string" },
+        "referralCode": { "type": "string", "pattern": "^[0-9]{6}$" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["referredUid", "referredUsername", "referredPhoneKey", "referrerUid", "referrerUsername", "referralCode", "createdAt"]
+    },
+    "ReferralPhoneLock": {
+      "title": "ReferralPhoneLock",
+      "description": "Prevents duplicate referrals from the same verified mobile number",
+      "type": "object",
+      "properties": {
+        "phoneKey": { "type": "string" },
+        "referredUid": { "type": "string" },
+        "referrerUid": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["phoneKey", "referredUid", "referrerUid", "createdAt"]
+    },
+    "RewardsConfig": {
+      "title": "RewardsConfig",
+      "description": "Global 31 Days Special Launch Offer and badge reward thresholds controlled by Admin",
+      "type": "object",
+      "properties": {
+        "offerName": { "type": "string" },
+        "offerStartAt": { "type": "number" },
+        "offerEndAt": { "type": "number" },
+        "blueBadgeReferralsRequired": { "type": "number" },
+        "premiumBadgeReferralsRequired": { "type": "number" },
+        "rewardDurationDays": { "type": "number" },
+        "maxParticipants": { "type": "number" },
+        "currentParticipants": { "type": "number" },
+        "isOfferActive": { "type": "boolean" },
+        "updatedAt": { "type": "number" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": [
+        "offerName",
+        "offerStartAt",
+        "offerEndAt",
+        "blueBadgeReferralsRequired",
+        "premiumBadgeReferralsRequired",
+        "rewardDurationDays",
+        "maxParticipants",
+        "currentParticipants",
+        "isOfferActive",
+        "updatedAt"
+      ]
+    },
+    "RewardParticipant": {
+      "title": "RewardParticipant",
+      "description": "Tracks unique users participating in the 11,000-user reward program",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "joinedAt": { "type": "number" },
+        "firstAction": { "type": "string" }
+      },
+      "required": ["uid", "joinedAt"]
+    },
+    "RewardClaim": {
+      "title": "RewardClaim",
+      "description": "Immutable badge claim audit record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "badgeType": { "type": "string", "enum": ["blue", "premium"] },
+        "referralsSpent": { "type": "number" },
+        "activatedAt": { "type": "number" },
+        "expiresAt": { "type": "number" },
+        "durationDays": { "type": "number" }
+      },
+      "required": ["id", "uid", "badgeType", "referralsSpent", "activatedAt", "expiresAt", "durationDays"]
     }
   },
   "firestore": {
@@ -457,6 +576,34 @@
     "/reel_reports/{reportId}": {
       "schema": "ReelReport",
       "description": "Reel moderation reports collection"
+    },
+    "/referralCodes/{code}": {
+      "schema": "ReferralCodeIndex",
+      "description": "Unique 6-digit referral code lookup index"
+    },
+    "/phoneNumbers/{phoneKey}": {
+      "schema": "PhoneAccountLock",
+      "description": "One-account-per-phone uniqueness lock"
+    },
+    "/referrals/{referredUid}": {
+      "schema": "ReferralRecord",
+      "description": "Verified referral event records"
+    },
+    "/referralPhoneLocks/{phoneKey}": {
+      "schema": "ReferralPhoneLock",
+      "description": "Anti-duplicate referral lock per verified mobile number"
+    },
+    "/appConfig/{docId}": {
+      "schema": "RewardsConfig",
+      "description": "Launch offer and admin-configurable reward thresholds"
+    },
+    "/rewardParticipants/{uid}": {
+      "schema": "RewardParticipant",
+      "description": "Unique users participating within the 11,000 user limit"
+    },
+    "/rewardClaims/{claimId}": {
+      "schema": "RewardClaim",
+      "description": "Immutable Blue Badge and Premium Badge claim history"
     }
   }
 }

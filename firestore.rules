@@ -3,12 +3,95 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // Helper functions
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email == 'sonalisonalsingh7@gmail.com';
+    }
+
     function isValidString(val, minLen, maxLen) {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidReferralCode(code) {
+      return code is string && code.matches('^[1-9][0-9]{5}$');
+    }
+
+    function isValidPhoneKey(key) {
+      return key is string && key.matches('^[0-9]{7,18}$');
+    }
+
+    function isSafeNewUserRewardState(data) {
+      return (!('isBlueTick' in data) || data.isBlueTick == false)
+        && (!('isPremium' in data) || data.isPremium == false)
+        && (!('successfulReferrals' in data) || data.successfulReferrals == 0)
+        && (!('totalLifetimeReferrals' in data) || data.totalLifetimeReferrals == 0)
+        && (!('blueBadgeClaimCount' in data) || data.blueBadgeClaimCount == 0)
+        && (!('premiumBadgeClaimCount' in data) || data.premiumBadgeClaimCount == 0);
+    }
+
+    function meetsBlueReq(oldData) {
+      return 'successfulReferrals' in oldData
+        && oldData.successfulReferrals is number
+        && (
+          (exists(/databases/$(database)/documents/appConfig/rewardsOffer)
+            && oldData.successfulReferrals >= get(/databases/$(database)/documents/appConfig/rewardsOffer).data.blueBadgeReferralsRequired)
+          || (!exists(/databases/$(database)/documents/appConfig/rewardsOffer) && oldData.successfulReferrals >= 3)
+        );
+    }
+
+    function meetsPremiumReq(oldData, newData) {
+      return 'successfulReferrals' in oldData
+        && oldData.successfulReferrals is number
+        && newData.successfulReferrals is number
+        && newData.successfulReferrals >= 0
+        && (
+          (exists(/databases/$(database)/documents/appConfig/rewardsOffer)
+            && oldData.successfulReferrals >= get(/databases/$(database)/documents/appConfig/rewardsOffer).data.premiumBadgeReferralsRequired
+            && newData.successfulReferrals <= oldData.successfulReferrals - get(/databases/$(database)/documents/appConfig/rewardsOffer).data.premiumBadgeReferralsRequired)
+          || (!exists(/databases/$(database)/documents/appConfig/rewardsOffer)
+            && oldData.successfulReferrals >= 7
+            && newData.successfulReferrals <= oldData.successfulReferrals - 7)
+        );
+    }
+
+    function isValidReferrerRewardIncrement(oldData, newData, userId) {
+      return request.auth != null
+        && userId != request.auth.uid
+        && existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+        && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == userId
+        && newData.diff(oldData).affectedKeys().hasOnly(['successfulReferrals', 'totalLifetimeReferrals', 'diamonds', 'updatedAt'])
+        && newData.successfulReferrals is number
+        && ((!('successfulReferrals' in oldData) && newData.successfulReferrals == 1)
+            || ('successfulReferrals' in oldData && oldData.successfulReferrals is number && newData.successfulReferrals == oldData.successfulReferrals + 1))
+        && newData.totalLifetimeReferrals is number
+        && ((!('totalLifetimeReferrals' in oldData) && newData.totalLifetimeReferrals >= 1)
+            || ('totalLifetimeReferrals' in oldData && oldData.totalLifetimeReferrals is number && newData.totalLifetimeReferrals == oldData.totalLifetimeReferrals + 1));
+    }
+
+    function isValidOwnerBadgeUpdate(oldData, newData, userId) {
+      return request.auth != null
+        && userId == request.auth.uid
+        && (
+          // Expired badge cleanup / downgrade only
+          (newData.diff(oldData).affectedKeys().hasOnly(['isBlueTick', 'isPremium', 'blueBadgeExpiresAt', 'premiumBadgeExpiresAt', 'badgeExpiryDate', 'goldenThemeEnabled', 'updatedAt'])
+            && (!newData.diff(oldData).affectedKeys().hasAny(['isBlueTick']) || newData.isBlueTick == false)
+            && (!newData.diff(oldData).affectedKeys().hasAny(['isPremium']) || newData.isPremium == false))
+          // Blue Badge claim (3 referrals -> 31 days, counter reset to 0)
+          || (meetsBlueReq(oldData)
+              && newData.successfulReferrals == 0
+              && newData.isBlueTick == true
+              && newData.blueBadgeExpiresAt is number
+              && (!newData.diff(oldData).affectedKeys().hasAny(['isPremium']) || newData.isPremium == false))
+          // Premium Badge claim (7 referrals -> 31 days + includes Blue Badge)
+          || (meetsPremiumReq(oldData, newData)
+              && newData.isPremium == true
+              && newData.isBlueTick == true
+              && newData.premiumBadgeExpiresAt is number)
+        );
     }
 
     function isOwnerOfContent(data) {
@@ -343,7 +426,49 @@ service cloud.firestore {
     // Users collection
     match /users/{userId} {
       allow read: if true;
-      allow create, update: if request.resource.data.username is string;
+      allow create: if request.resource.data.username is string
+        && (
+          isAdmin()
+          || isSafeNewUserRewardState(request.resource.data)
+          || (request.auth != null
+              && 'uid' in request.resource.data
+              && request.resource.data.uid == request.auth.uid
+              && userId != request.auth.uid
+              && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+        );
+      allow update: if request.resource.data.username is string
+        && (
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'isBlueTick',
+            'isPremium',
+            'successfulReferrals',
+            'totalLifetimeReferrals',
+            'blueBadgeActivatedAt',
+            'blueBadgeExpiresAt',
+            'premiumActivatedAt',
+            'premiumBadgeExpiresAt',
+            'badgeExpiryDate',
+            'blueBadgeClaimCount',
+            'premiumBadgeClaimCount'
+          ])
+          || isAdmin()
+          || isValidReferrerRewardIncrement(resource.data, request.resource.data, userId)
+          || isValidOwnerBadgeUpdate(resource.data, request.resource.data, userId)
+          || (request.auth != null
+              && 'uid' in request.resource.data
+              && request.resource.data.uid == request.auth.uid
+              && userId != request.auth.uid
+              && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+              && (!('isBlueTick' in request.resource.data)
+                  || ('isBlueTick' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBlueTick == request.resource.data.isBlueTick))
+              && (!('isPremium' in request.resource.data)
+                  || ('isPremium' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPremium == request.resource.data.isPremium))
+              && (!('successfulReferrals' in request.resource.data)
+                  || ('successfulReferrals' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.successfulReferrals == request.resource.data.successfulReferrals)))
+        );
       allow delete: if isValidId(userId)
         && userId != 'guest_user'
         && (request.auth == null
@@ -597,6 +722,145 @@ service cloud.firestore {
                             && isValidString(request.resource.data.reporterId, 1, 200)
                             && isValidString(request.resource.data.reason, 1, 500);
       allow delete: if false;
+    }
+
+    // Unique 6-digit referral code ownership index
+    match /referralCodes/{code} {
+      allow read: if true;
+      allow create: if request.auth != null
+        && isValidReferralCode(code)
+        && !exists(/databases/$(database)/documents/referralCodes/$(code))
+        && request.resource.data.keys().hasAll(['code', 'uid', 'username', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['code', 'uid', 'username', 'createdAt'])
+        && request.resource.data.code == code
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.username is string
+        && request.resource.data.createdAt is number;
+      allow update: if request.auth != null
+        && isValidReferralCode(code)
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.code == code;
+      allow delete: if request.auth != null
+        && resource.data.uid == request.auth.uid;
+    }
+
+    // One-account-per-verified-mobile-number enforcement index
+    match /phoneNumbers/{phoneKey} {
+      allow get: if isValidPhoneKey(phoneKey);
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && isValidPhoneKey(phoneKey)
+        && !exists(/databases/$(database)/documents/phoneNumbers/$(phoneKey))
+        && request.resource.data.keys().hasAll(['phoneKey', 'phoneE164', 'uid', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['phoneKey', 'phoneE164', 'uid', 'createdAt'])
+        && request.resource.data.phoneKey == phoneKey
+        && request.resource.data.uid == request.auth.uid
+        && isValidString(request.resource.data.phoneE164, 7, 24)
+        && request.resource.data.createdAt is number;
+      allow update: if false;
+      allow delete: if request.auth != null
+        && (resource.data.uid == request.auth.uid || isAdmin());
+    }
+
+    // Immutable anti-fraud referral attribution records (1 referral credit per referred user)
+    match /referrals/{referredUid} {
+      allow get: if request.auth != null
+        && (request.auth.uid == referredUid
+            || (resource != null && resource.data.referrerUid == request.auth.uid)
+            || isAdmin());
+      allow list: if request.auth != null
+        && (resource.data.referrerUid == request.auth.uid
+            || resource.data.referredUid == request.auth.uid
+            || isAdmin());
+      allow create: if request.auth != null
+        && isValidId(referredUid)
+        && referredUid == request.auth.uid
+        && !exists(/databases/$(database)/documents/referrals/$(referredUid))
+        && request.resource.data.keys().hasAll(['referredUid', 'referredPhoneKey', 'referrerUid', 'referralCode', 'status', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['referredUid', 'referredPhoneKey', 'referrerUid', 'referrerUsername', 'referralCode', 'status', 'createdAt'])
+        && request.resource.data.referredUid == request.auth.uid
+        && request.resource.data.referrerUid != request.auth.uid
+        && request.resource.data.status == 'verified'
+        && isValidPhoneKey(request.resource.data.referredPhoneKey)
+        && !exists(/databases/$(database)/documents/referralPhoneLocks/$(request.resource.data.referredPhoneKey))
+        && existsAfter(/databases/$(database)/documents/referralPhoneLocks/$(request.resource.data.referredPhoneKey))
+        && isValidReferralCode(request.resource.data.referralCode)
+        && exists(/databases/$(database)/documents/referralCodes/$(request.resource.data.referralCode))
+        && get(/databases/$(database)/documents/referralCodes/$(request.resource.data.referralCode)).data.uid == request.resource.data.referrerUid
+        && request.resource.data.createdAt is number;
+      allow update, delete: if false;
+    }
+
+    // Permanent phone-level lock so a mobile number can never trigger duplicate referrals
+    match /referralPhoneLocks/{phoneKey} {
+      allow get: if request.auth != null && isValidPhoneKey(phoneKey);
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && isValidPhoneKey(phoneKey)
+        && !exists(/databases/$(database)/documents/referralPhoneLocks/$(phoneKey))
+        && request.resource.data.keys().hasAll(['phoneKey', 'referredUid', 'referrerUid', 'createdAt'])
+        && request.resource.data.keys().hasOnly(['phoneKey', 'referredUid', 'referrerUid', 'createdAt'])
+        && request.resource.data.phoneKey == phoneKey
+        && request.resource.data.referredUid == request.auth.uid
+        && request.resource.data.referrerUid != request.auth.uid
+        && request.resource.data.createdAt is number;
+      allow update, delete: if false;
+    }
+
+    // Launch Offer & Admin Controls Configuration
+    match /appConfig/{docId} {
+      allow read: if true;
+      allow create: if isAdmin()
+        || (request.auth != null
+            && docId == 'rewardsOffer'
+            && !exists(/databases/$(database)/documents/appConfig/rewardsOffer)
+            && request.resource.data.blueBadgeReferralsRequired == 3
+            && request.resource.data.premiumBadgeReferralsRequired == 7
+            && request.resource.data.rewardDurationDays == 31
+            && request.resource.data.maxParticipants == 11000
+            && request.resource.data.currentParticipants <= 1);
+      allow update: if isAdmin()
+        || (request.auth != null
+            && docId == 'rewardsOffer'
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['currentParticipants', 'updatedAt'])
+            && request.resource.data.currentParticipants is number
+            && request.resource.data.currentParticipants == resource.data.currentParticipants + 1
+            && request.resource.data.currentParticipants <= resource.data.maxParticipants);
+      allow delete: if false;
+    }
+
+    // Tracks unique participants up to the 11,000-user launch offer cap
+    match /rewardParticipants/{uid} {
+      allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && isValidId(uid)
+        && uid != 'guest_user'
+        && !exists(/databases/$(database)/documents/rewardParticipants/$(uid))
+        && request.resource.data.keys().hasAll(['uid', 'joinedAt'])
+        && request.resource.data.keys().hasOnly(['uid', 'joinedAt', 'reason'])
+        && request.resource.data.uid == uid
+        && request.resource.data.joinedAt is number;
+      allow update, delete: if false;
+    }
+
+    // Immutable Badge Reward Claim audit log
+    match /rewardClaims/{claimId} {
+      allow get, list: if request.auth != null
+        && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if request.auth != null
+        && isValidId(claimId)
+        && request.resource.data.keys().hasAll(['id', 'uid', 'badgeType', 'referralsSpent', 'activatedAt', 'expiresAt', 'durationDays'])
+        && request.resource.data.keys().hasOnly(['id', 'uid', 'badgeType', 'referralsSpent', 'activatedAt', 'expiresAt', 'durationDays'])
+        && request.resource.data.id == claimId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.badgeType in ['blue', 'premium']
+        && request.resource.data.referralsSpent is number
+        && request.resource.data.activatedAt is number
+        && request.resource.data.expiresAt is number
+        && request.resource.data.durationDays is number;
+      allow update, delete: if false;
     }
 
     // Default connection test collection

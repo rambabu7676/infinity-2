@@ -4,17 +4,33 @@ import {
   signInWithPopup,
   reauthenticateWithPopup,
   GoogleAuthProvider,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
+  ConfirmationResult,
   signOut,
   sendPasswordResetEmail,
   updateProfile,
   onAuthStateChanged,
   deleteUser,
-  User
+  User,
 } from 'firebase/auth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from './config';
 import { UserProfile } from '../types';
 import { handleFirestoreError, OperationType } from './services';
+import {
+  ensureUserReferralCodeInFirebase,
+  generateUniqueSixDigitReferralCode,
+  normalizePhoneKey,
+  processPhoneRegistrationReferralTransaction,
+} from './referralRewardsService';
+
+let activeRecaptchaVerifier: RecaptchaVerifier | null = null;
+let phoneAuthRegistrationInProgress = false;
+
+export function isPhoneAuthRegistrationInProgress(): boolean {
+  return phoneAuthRegistrationInProgress;
+}
 
 // Standardized error message translator
 export function getAuthErrorMessage(error: any): string {
@@ -22,21 +38,36 @@ export function getAuthErrorMessage(error: any): string {
   const code = error.code || '';
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'यह ईमेल पहले से रजिस्टर्ड है। कृपया लॉग इन करें। (Email is already registered. Please log in).';
+      return 'यह ईमेल पहले से रजिस्टर्ड है। कृपया लॉग इन करें। (Email is already registered. Please log in.)';
     case 'auth/invalid-email':
-      return 'कृपया एक वैध ईमेल पता दर्ज करें। (Please enter a valid email address).';
+      return 'कृपया एक वैध ईमेल पता दर्ज करें। (Please enter a valid email address.)';
     case 'auth/weak-password':
-      return 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए। (Password must be at least 6 characters).';
+      return 'पासवर्ड कम से कम 6 अक्षरों का होना चाहिए। (Password must be at least 6 characters.)';
     case 'auth/user-not-found':
     case 'auth/wrong-password':
     case 'auth/invalid-credential':
-      return 'ईमेल या पासवर्ड अमान्य है। (Incorrect email or password).';
+      return 'ईमेल या पासवर्ड अमान्य है। (Incorrect email or password.)';
     case 'auth/operation-not-allowed':
-      return 'Firebase Console में Email/Password प्रदाता अभी सक्षम नहीं है। कृपया Firebase Console > Authentication > Sign-in Method में जाकर Email/Password चालू करें। (Email/Password is not enabled in Firebase Console yet).';
+      return 'Firebase Console में यह साइन-इन तरीका (Phone/Email) अभी चालू नहीं है। कृपया Firebase Console > Authentication > Sign-in Method में जाकर इसे चालू करें। (Sign-in provider is not enabled in Firebase Console yet.)';
+    case 'auth/invalid-phone-number':
+    case 'auth/missing-phone-number':
+      return 'कृपया सही मोबाइल नंबर देश कोड के साथ दर्ज करें (जैसे +919876543210)। (Please enter a valid mobile number with country code.)';
+    case 'auth/invalid-verification-code':
+      return 'गलत OTP दर्ज किया गया है। कृपया SMS में आया सही 6 अंकों का OTP लिखें। (Invalid OTP code. Please check your SMS.)';
+    case 'auth/code-expired':
+      return 'OTP की समय सीमा समाप्त हो गई है। कृपया नया OTP मँगाएँ। (OTP has expired. Please request a new one.)';
+    case 'auth/captcha-check-failed':
+      return 'सुरक्षा जाँच (reCAPTCHA) पूरी नहीं हो सकी। कृपया दोबारा प्रयास करें। (Security verification failed. Please try again.)';
+    case 'auth/quota-exceeded':
+      return 'आज की SMS OTP सीमा पूरी हो गई है। कृपया थोड़ी देर बाद प्रयास करें। (SMS quota exceeded. Try again later.)';
+    case 'auth/unauthorized-domain':
+      return 'यह डोमेन Firebase Authorized Domains में जुड़ा नहीं है। कृपया Firebase Console > Authentication > Settings > Authorized domains में जोड़ें। (Domain not authorized in Firebase Console.)';
+    case 'auth/billing-not-enabled':
+      return 'Firebase Phone SMS भेजने के लिए Blaze Plan या Test Phone Numbers की आवश्यकता होती है। (Firebase Phone Auth requires billing or test phone numbers.)';
     case 'auth/too-many-requests':
-      return 'बहुत सारे असफल प्रयास। कृपया थोड़ी देर बाद पुनः प्रयास करें। (Too many attempts. Try again later).';
+      return 'बहुत सारे प्रयास हो गए हैं। कृपया थोड़ी देर बाद पुनः प्रयास करें। (Too many attempts. Try again later.)';
     case 'auth/popup-closed-by-user':
-      return 'लॉग इन पॉपअप बंद कर दिया गया। (Sign-in popup was closed).';
+      return 'लॉग इन पॉपअप बंद कर दिया गया। (Sign-in popup was closed.)';
     default:
       return error.message || 'Authentication failed. Please check your credentials.';
   }
@@ -47,6 +78,33 @@ export function generateDefaultAvatar(seed: string): string {
   return `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(seed)}`;
 }
 
+async function allocateUniqueUsername(baseRaw: string, uid: string): Promise<string> {
+  const cleanBase =
+    baseRaw
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '')
+      .slice(0, 22) || `user_${uid.slice(0, 6).toLowerCase()}`;
+
+  const firstCandidate = cleanBase.length >= 3 ? cleanBase : `${cleanBase}_inf`;
+  const candidates = [
+    firstCandidate,
+    `${firstCandidate.slice(0, 20)}_${uid.slice(0, 4).toLowerCase()}`,
+    `u_${uid.slice(0, 8).toLowerCase()}_${Math.floor(100 + Math.random() * 900)}`,
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const claimSnap = await getDoc(doc(db, 'usernames', candidate));
+      if (!claimSnap.exists() || claimSnap.data()?.uid === uid) {
+        return candidate;
+      }
+    } catch {
+      return candidate;
+    }
+  }
+  return `user_${Date.now().toString().slice(-6)}`;
+}
+
 // Sign Up with Email and Password
 export async function signUpWithEmail(
   email: string,
@@ -55,13 +113,16 @@ export async function signUpWithEmail(
   username: string
 ): Promise<UserProfile> {
   const cleanEmail = email.trim().toLowerCase();
-  const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '') || `user_${Date.now().toString().slice(-4)}`;
-  const cleanName = name.trim() || cleanUsername;
+  const cleanUsernameBase =
+    username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '') ||
+    `user_${Date.now().toString().slice(-4)}`;
 
   const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
   const user = userCredential.user;
-
+  const cleanUsername = await allocateUniqueUsername(cleanUsernameBase, user.uid);
+  const cleanName = name.trim() || cleanUsername;
   const defaultAvatar = generateDefaultAvatar(cleanUsername);
+  const uniqueCode = await generateUniqueSixDigitReferralCode(user.uid, cleanUsername);
 
   try {
     await updateProfile(user, {
@@ -82,8 +143,9 @@ export async function signUpWithEmail(
     following: 0,
     isBlueTick: false,
     isPremium: false,
-    referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
+    referralCode: uniqueCode,
     successfulReferrals: 0,
+    totalLifetimeReferrals: 0,
     dailyFollows: 0,
     avatarUrl: defaultAvatar,
     bio: '',
@@ -94,11 +156,11 @@ export async function signUpWithEmail(
     diamonds: 0,
   };
 
-  const userDocRef = doc(db, 'users', user.uid);
+  const now = Date.now();
   try {
-    await setDoc(userDocRef, { ...newProfile, createdAt: Date.now(), updatedAt: Date.now() }, { merge: true });
-    // Also save under username for legacy lookup
-    await setDoc(doc(db, 'users', cleanUsername), { ...newProfile, updatedAt: Date.now() }, { merge: true });
+    await setDoc(doc(db, 'users', user.uid), { ...newProfile, createdAt: now, updatedAt: now }, { merge: true });
+    await setDoc(doc(db, 'usernames', cleanUsername), { uid: user.uid, username: cleanUsername, updatedAt: now }, { merge: true });
+    await setDoc(doc(db, 'users', cleanUsername), { ...newProfile, updatedAt: now }, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
@@ -112,23 +174,28 @@ export async function logInWithEmail(email: string, pass: string): Promise<UserP
   const userCredential = await signInWithEmailAndPassword(auth, cleanEmail, pass);
   const user = userCredential.user;
 
-  // Retrieve user profile from Firestore
   let profile = await fetchUserProfile(user.uid);
 
   if (!profile) {
-    // Bootstrap profile if missing
+    const cleanUsername = await allocateUniqueUsername(
+      user.displayName || cleanEmail.split('@')[0],
+      user.uid
+    );
+    const uniqueCode = await generateUniqueSixDigitReferralCode(user.uid, cleanUsername);
+
     profile = {
       uid: user.uid,
       email: cleanEmail,
-      name: user.displayName || cleanEmail.split('@')[0],
-      username: (user.displayName || cleanEmail.split('@')[0]).toLowerCase().replace(/[^a-z0-9_]/g, ''),
+      name: user.displayName || cleanUsername,
+      username: cleanUsername,
       postsCount: 0,
       followers: 0,
       following: 0,
       isBlueTick: false,
       isPremium: false,
-      referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
+      referralCode: uniqueCode,
       successfulReferrals: 0,
+      totalLifetimeReferrals: 0,
       dailyFollows: 0,
       avatarUrl: user.photoURL || generateDefaultAvatar(user.uid),
       bio: '',
@@ -138,34 +205,36 @@ export async function logInWithEmail(email: string, pass: string): Promise<UserP
       totalViews: 0,
       diamonds: 0,
     };
+    const now = Date.now();
     try {
-      await setDoc(doc(db, 'users', user.uid), { ...profile, updatedAt: Date.now() }, { merge: true });
+      await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: now, updatedAt: now }, { merge: true });
+      await setDoc(doc(db, 'usernames', cleanUsername), { uid: user.uid, username: cleanUsername, updatedAt: now }, { merge: true });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
+  } else {
+    profile = await ensureUserReferralCodeInFirebase(profile);
   }
 
   return profile;
 }
 
-// Log In with Google (Popup)
-export async function logInWithGoogle(referredBy?: string): Promise<UserProfile> {
+// Log In with Google (Popup) — unchanged, no referral field
+export async function logInWithGoogle(): Promise<UserProfile> {
   const provider = new GoogleAuthProvider();
   const userCredential = await signInWithPopup(auth, provider);
   const user = userCredential.user;
 
-  const cleanReferredBy = (referredBy || '').trim().toLowerCase();
-  const rawUsername = (user.email?.split('@')[0] || `user_${user.uid.slice(0, 6)}`)
-    .toLowerCase()
-    .replace(/[^a-z0-9_]/g, '');
-
-  if (cleanReferredBy && cleanReferredBy === rawUsername) {
-    throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
-  }
-
   let profile = await fetchUserProfile(user.uid);
 
   if (!profile) {
+    const rawUsername = await allocateUniqueUsername(
+      user.email?.split('@')[0] || `user_${user.uid.slice(0, 6)}`,
+      user.uid
+    );
+    const uniqueCode = await generateUniqueSixDigitReferralCode(user.uid, rawUsername);
+    const now = Date.now();
+
     profile = {
       uid: user.uid,
       email: user.email || '',
@@ -176,8 +245,9 @@ export async function logInWithGoogle(referredBy?: string): Promise<UserProfile>
       following: 0,
       isBlueTick: false,
       isPremium: false,
-      referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
+      referralCode: uniqueCode,
       successfulReferrals: 0,
+      totalLifetimeReferrals: 0,
       dailyFollows: 0,
       avatarUrl: user.photoURL || generateDefaultAvatar(rawUsername),
       bio: '',
@@ -186,27 +256,209 @@ export async function logInWithGoogle(referredBy?: string): Promise<UserProfile>
       totalLikes: 0,
       totalViews: 0,
       diamonds: 0,
-      ...(cleanReferredBy && cleanReferredBy !== rawUsername ? { referredBy: cleanReferredBy } : {}),
     };
 
     try {
-      await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: Date.now(), updatedAt: Date.now() }, { merge: true });
+      await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: now, updatedAt: now }, { merge: true });
+      await setDoc(doc(db, 'usernames', rawUsername), { uid: user.uid, username: rawUsername, updatedAt: now }, { merge: true });
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
-  } else if (cleanReferredBy && cleanReferredBy !== profile.username && !profile.referredBy) {
-    if (cleanReferredBy === profile.username) {
-      throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
-    }
-    profile.referredBy = cleanReferredBy;
-    try {
-      await setDoc(doc(db, 'users', user.uid), { referredBy: cleanReferredBy, updatedAt: Date.now() }, { merge: true });
-    } catch {
-      // ignore
-    }
+  } else {
+    profile = await ensureUserReferralCodeInFirebase(profile);
   }
 
   return profile;
+}
+
+// Clear cached reCAPTCHA instance cleanly
+export function clearPhoneRecaptcha(): void {
+  if (activeRecaptchaVerifier) {
+    try {
+      activeRecaptchaVerifier.clear();
+    } catch {
+      // ignore cleanup error
+    }
+    activeRecaptchaVerifier = null;
+  }
+}
+
+// Real Firebase Phone Auth Step 1: Send OTP
+export async function sendPhoneVerificationOtp(
+  phoneE164: string,
+  recaptchaContainerId: string
+): Promise<ConfirmationResult> {
+  clearPhoneRecaptcha();
+  const container = typeof document !== 'undefined' ? document.getElementById(recaptchaContainerId) : null;
+  if (container) {
+    container.innerHTML = '';
+  }
+
+  activeRecaptchaVerifier = new RecaptchaVerifier(auth, recaptchaContainerId, {
+    size: 'invisible',
+  });
+
+  try {
+    const confirmationResult = await signInWithPhoneNumber(
+      auth,
+      phoneE164,
+      activeRecaptchaVerifier
+    );
+    return confirmationResult;
+  } catch (err) {
+    clearPhoneRecaptcha();
+    throw err;
+  }
+}
+
+// Real Firebase Phone Auth Step 2: Verify OTP & Enforce 1 Account Per Verified Mobile + Referral Transaction
+export async function completePhoneOtpSignIn(
+  confirmationResult: ConfirmationResult,
+  otpCode: string,
+  referralCodeInput?: string
+): Promise<{
+  profile: UserProfile;
+  isNewUser: boolean;
+  referralApplied: boolean;
+  referralErrorReason?: string;
+}> {
+  const cleanOtp = otpCode.trim().replace(/\s+/g, '');
+  if (!/^\d{6}$/.test(cleanOtp)) {
+    throw new Error('कृपया 6 अंकों का सही OTP दर्ज करें। (Please enter a valid 6-digit OTP.)');
+  }
+
+  phoneAuthRegistrationInProgress = true;
+  try {
+    const credential = await confirmationResult.confirm(cleanOtp);
+    const user = credential.user;
+    const verifiedPhoneE164 = user.phoneNumber || '';
+    const phoneKey = normalizePhoneKey(verifiedPhoneE164);
+
+    if (!phoneKey) {
+      throw new Error('सत्यापित मोबाइल नंबर प्राप्त नहीं हुआ। (Could not verify phone number.)');
+    }
+
+    // Check 1-account-per-mobile lock
+    const phoneLockRef = doc(db, 'phoneNumbers', phoneKey);
+    const phoneLockSnap = await getDoc(phoneLockRef);
+    if (phoneLockSnap.exists()) {
+      const lockOwnerUid = phoneLockSnap.data()?.uid as string | undefined;
+      if (lockOwnerUid && lockOwnerUid !== user.uid) {
+        const currentDocSnap = await getDoc(doc(db, 'users', user.uid));
+        if (!currentDocSnap.exists()) {
+          await signOut(auth).catch(() => {});
+        }
+        throw new Error(
+          'इस मोबाइल नंबर पर पहले से एक खाता बना हुआ है। एक मोबाइल नंबर से केवल एक ही खाता बन सकता है। (Only one account is allowed per verified mobile number.)'
+        );
+      }
+    }
+
+    let existingProfile = await fetchUserProfile(user.uid);
+    if (existingProfile) {
+      existingProfile = await ensureUserReferralCodeInFirebase(existingProfile);
+      // Ensure phoneNumbers lock doc is populated for this verified user
+      if (!phoneLockSnap.exists()) {
+        await setDoc(phoneLockRef, {
+          phoneKey,
+          phoneE164: verifiedPhoneE164,
+          uid: user.uid,
+          createdAt: Date.now(),
+        }).catch(() => {});
+      }
+      return {
+        profile: existingProfile,
+        isNewUser: false,
+        referralApplied: false,
+      };
+    }
+
+    // Brand-new Mobile Account Registration
+    const phoneSuffix = phoneKey.slice(-4) || Math.floor(1000 + Math.random() * 9000).toString();
+    const uniqueUsername = await allocateUniqueUsername(`user_${phoneSuffix}`, user.uid);
+    const uniqueSixDigitCode = await generateUniqueSixDigitReferralCode(user.uid, uniqueUsername);
+    const now = Date.now();
+
+    const newProfile: UserProfile = {
+      uid: user.uid,
+      phone: verifiedPhoneE164,
+      email: '',
+      name: uniqueUsername,
+      username: uniqueUsername,
+      postsCount: 0,
+      followers: 0,
+      following: 0,
+      isBlueTick: false,
+      isPremium: false,
+      goldenThemeEnabled: false,
+      referralCode: uniqueSixDigitCode,
+      successfulReferrals: 0,
+      totalLifetimeReferrals: 0,
+      dailyFollows: 0,
+      avatarUrl: generateDefaultAvatar(uniqueUsername),
+      bio: '',
+      isPrivate: false,
+      followingList: [],
+      totalLikes: 0,
+      totalViews: 0,
+      diamonds: 0,
+      isGuest: false,
+    };
+
+    try {
+      await setDoc(
+        doc(db, 'users', user.uid),
+        { ...newProfile, createdAt: now, updatedAt: now },
+        { merge: true }
+      );
+      await setDoc(phoneLockRef, {
+        phoneKey,
+        phoneE164: verifiedPhoneE164,
+        uid: user.uid,
+        createdAt: now,
+      });
+      await setDoc(
+        doc(db, 'usernames', uniqueUsername),
+        { uid: user.uid, username: uniqueUsername, updatedAt: now },
+        { merge: true }
+      );
+      await setDoc(
+        doc(db, 'users', uniqueUsername),
+        { ...newProfile, createdAt: now, updatedAt: now },
+        { merge: true }
+      );
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
+    }
+
+    let referralApplied = false;
+    let referralErrorReason: string | undefined;
+
+    if (referralCodeInput && referralCodeInput.trim()) {
+      const txResult = await processPhoneRegistrationReferralTransaction({
+        newUid: user.uid,
+        newUsername: uniqueUsername,
+        newPhoneE164: verifiedPhoneE164,
+        newReferralCode: uniqueSixDigitCode,
+        rawReferralInput: referralCodeInput.trim(),
+      });
+      referralApplied = txResult.applied;
+      referralErrorReason = txResult.errorReason;
+      if (txResult.applied) {
+        newProfile.referredBy = txResult.referrerUsername || txResult.referrerUid;
+        newProfile.referredByCode = txResult.resolvedCode;
+      }
+    }
+
+    return {
+      profile: newProfile,
+      isNewUser: true,
+      referralApplied,
+      referralErrorReason,
+    };
+  } finally {
+    phoneAuthRegistrationInProgress = false;
+  }
 }
 
 // Log Out
@@ -241,69 +493,6 @@ export function subscribeToAuthState(
   return onAuthStateChanged(auth, onUserChanged);
 }
 
-// Auto Phone login with SIM hint & auto-generated verified profile
-export async function signInWithPhoneAuto(
-  phoneNumber: string,
-  referralCode?: string
-): Promise<UserProfile> {
-  const cleanPhone = phoneNumber.replace(/[^0-9+]/g, '');
-  const phoneSuffix = cleanPhone.slice(-4) || Math.floor(1000 + Math.random() * 9000).toString();
-  const generatedUsername = `user_${phoneSuffix}`;
-  const generatedUid = `phone_${cleanPhone.replace('+', '')}`;
-  const cleanReferredBy = (referralCode || '').trim().toLowerCase();
-
-  if (cleanReferredBy && cleanReferredBy === generatedUsername) {
-    throw new Error('आप अपना ही यूज़रनेम नहीं डाल सकते');
-  }
-
-  // Check if profile exists already
-  let profile = await fetchUserProfile(generatedUid);
-
-  if (!profile) {
-    profile = {
-      uid: generatedUid,
-      phone: cleanPhone,
-      email: '',
-      name: generatedUsername,
-      username: generatedUsername,
-      postsCount: 0,
-      followers: 0,
-      following: 0,
-      isBlueTick: false,
-      isPremium: false,
-      goldenThemeEnabled: false,
-      referralCode: Math.floor(10000 + Math.random() * 90000).toString(),
-      successfulReferrals: 0,
-      dailyFollows: 0,
-      avatarUrl: generateDefaultAvatar(generatedUsername),
-      bio: '',
-      isPrivate: false,
-      followingList: [],
-      totalLikes: 0,
-      totalViews: 0,
-      diamonds: 0,
-      isGuest: false,
-      ...(cleanReferredBy && cleanReferredBy !== generatedUsername ? { referredBy: cleanReferredBy } : {}),
-    };
-
-    try {
-      await setDoc(doc(db, 'users', generatedUid), { ...profile, createdAt: Date.now(), updatedAt: Date.now() }, { merge: true });
-      await setDoc(doc(db, 'users', generatedUsername), { ...profile, updatedAt: Date.now() }, { merge: true });
-    } catch (err) {
-      console.warn('Could not persist phone user to firestore, using local profile:', err);
-    }
-  } else if (cleanReferredBy && cleanReferredBy !== profile.username && !profile.referredBy) {
-    profile.referredBy = cleanReferredBy;
-    try {
-      await setDoc(doc(db, 'users', generatedUid), { referredBy: cleanReferredBy, updatedAt: Date.now() }, { merge: true });
-    } catch {
-      // ignore
-    }
-  }
-
-  return profile;
-}
-
 // Guest Mode Profile Generator
 export function createGuestProfile(): UserProfile {
   return {
@@ -318,6 +507,7 @@ export function createGuestProfile(): UserProfile {
     isPremium: false,
     referralCode: '',
     successfulReferrals: 0,
+    totalLifetimeReferrals: 0,
     dailyFollows: 0,
     avatarUrl: '',
     bio: '',
@@ -426,4 +616,3 @@ export async function deleteFirebaseAuthUserIfSignedIn(): Promise<void> {
     }
   }
 }
-

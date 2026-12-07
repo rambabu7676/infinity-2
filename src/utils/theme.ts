@@ -14,10 +14,94 @@ export const THEME = {
   bottomBar: 'fixed bottom-0 left-0 right-0 z-40 bg-black/95 backdrop-blur-md border-t border-zinc-900',
 };
 
-export function getActiveThemeColorHex(profile?: UserProfile): string {
+export const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface EffectiveBadgeStatus {
+  isPremiumActive: boolean;
+  isBlueActive: boolean;
+  blueActivatedAt: number | null;
+  blueExpiresAt: number | null;
+  blueRemainingDays: number;
+  premiumActivatedAt: number | null;
+  premiumExpiresAt: number | null;
+  premiumRemainingDays: number;
+  includedBlueViaPremium: boolean;
+}
+
+export function getEffectiveBadgeStatus(
+  profile?: UserProfile | null,
+  nowMs: number = Date.now()
+): EffectiveBadgeStatus {
+  if (!profile || profile.isGuest) {
+    return {
+      isPremiumActive: false,
+      isBlueActive: false,
+      blueActivatedAt: null,
+      blueExpiresAt: null,
+      blueRemainingDays: 0,
+      premiumActivatedAt: null,
+      premiumExpiresAt: null,
+      premiumRemainingDays: 0,
+      includedBlueViaPremium: false,
+    };
+  }
+
+  const rawPremiumExpiry =
+    typeof profile.premiumBadgeExpiresAt === 'number'
+      ? profile.premiumBadgeExpiresAt
+      : profile.isPremium && typeof profile.badgeExpiryDate === 'number'
+      ? profile.badgeExpiryDate
+      : 0;
+
+  const isPremiumActive = Boolean(profile.isPremium && rawPremiumExpiry > nowMs);
+  const premiumExpiresAt = isPremiumActive ? rawPremiumExpiry : null;
+  const premiumActivatedAt = isPremiumActive ? profile.premiumActivatedAt || null : null;
+  const premiumRemainingDays =
+    isPremiumActive && premiumExpiresAt
+      ? Math.max(1, Math.ceil((premiumExpiresAt - nowMs) / DAY_MS))
+      : 0;
+
+  const rawBlueExpiry =
+    typeof profile.blueBadgeExpiresAt === 'number'
+      ? profile.blueBadgeExpiresAt
+      : profile.isBlueTick && typeof profile.badgeExpiryDate === 'number'
+      ? profile.badgeExpiryDate
+      : 0;
+
+  const isDirectBlueActive = Boolean(profile.isBlueTick && rawBlueExpiry > nowMs);
+  // Premium includes Blue Badge benefits
+  const isBlueActive = Boolean(isPremiumActive || isDirectBlueActive);
+  const effectiveBlueExpiry = Math.max(
+    isDirectBlueActive ? rawBlueExpiry : 0,
+    isPremiumActive && premiumExpiresAt ? premiumExpiresAt : 0
+  );
+  const blueExpiresAt = isBlueActive && effectiveBlueExpiry > 0 ? effectiveBlueExpiry : null;
+  const blueActivatedAt = isBlueActive
+    ? profile.blueBadgeActivatedAt || premiumActivatedAt || null
+    : null;
+  const blueRemainingDays =
+    isBlueActive && blueExpiresAt
+      ? Math.max(1, Math.ceil((blueExpiresAt - nowMs) / DAY_MS))
+      : 0;
+
+  return {
+    isPremiumActive,
+    isBlueActive,
+    blueActivatedAt,
+    blueExpiresAt,
+    blueRemainingDays,
+    premiumActivatedAt,
+    premiumExpiresAt,
+    premiumRemainingDays,
+    includedBlueViaPremium: Boolean(isPremiumActive && !isDirectBlueActive),
+  };
+}
+
+export function getActiveThemeColorHex(profile?: UserProfile, nowMs: number = Date.now()): string {
   if (!profile || profile.isGuest) return '#00FF88'; // green
-  if (profile.isPremium) return '#FFD700'; // gold
-  if (profile.isBlueTick) return '#0095F6'; // blue
+  const status = getEffectiveBadgeStatus(profile, nowMs);
+  if (status.isPremiumActive) return '#FFD700'; // gold
+  if (status.isBlueActive) return '#0095F6'; // blue
   if (profile.profileColor === 'pink') return '#EC4899'; // pink
   return '#00FF88'; // default green
 }

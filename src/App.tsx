@@ -16,10 +16,10 @@ import {
   Clapperboard,
   PlusSquare
 } from 'lucide-react';
-import { ActiveTab, AppLanguage, CreateMode, DailyVideoUploadStats, FeedType, ReelComment, ReelItem, StoryItem, StorySlide, UserProfile, NotificationItem, BlockedUserEntry, FollowListUser, FollowRequestItem } from './types';
+import { ActiveTab, AppLanguage, CreateMode, DailyVideoUploadStats, FeedType, ReelComment, ReelItem, RewardsOfferConfig, StoryItem, StorySlide, UserProfile, NotificationItem, BlockedUserEntry, FollowListUser, FollowRequestItem } from './types';
 import { useLanguage } from './i18n/LanguageContext';
 import { translations } from './i18n/translations';
-import { getActiveThemeColorHex } from './utils/theme';
+import { getActiveThemeColorHex, getEffectiveBadgeStatus } from './utils/theme';
 import { HomeFeedView } from './components/HomeFeedView';
 import { ExploreView } from './components/ExploreView';
 import { ShareSheetModal } from './components/ShareSheetModal';
@@ -40,6 +40,7 @@ import {
   getReelsFromFirebase,
   refreshReelsFromFirebase,
   saveStoryToFirebase,
+  archiveUserStorySlideInFirebase,
   subscribeToStoriesFromFirebase,
   markStorySeenInFirebase,
   getSeenStoriesFromFirebase,
@@ -106,7 +107,18 @@ import {
   reauthenticateWithGoogleForAccountAction,
   deleteFirebaseAuthUserIfSignedIn,
   isGoogleReauthInProgress,
+  isPhoneAuthRegistrationInProgress,
 } from './firebase/authService';
+import {
+  syncServerTimeOffset,
+  getSyncedNowMs,
+  getOrInitRewardsConfig,
+  subscribeToRewardsConfig,
+  ensureUserReferralCodeInFirebase,
+  reconcileExpiredBadges,
+  subscribeToUserProfileDoc,
+  DEFAULT_REWARDS_CONFIG,
+} from './firebase/referralRewardsService';
 
 export default function App() {
   const { language, setLanguage, t } = useLanguage();
@@ -147,6 +159,9 @@ export default function App() {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [hasEnteredApp, setHasEnteredApp] = useState(false);
   const [authReady, setAuthReady] = useState(false);
+  const [rewardsConfig, setRewardsConfig] = useState<RewardsOfferConfig>(DEFAULT_REWARDS_CONFIG);
+  const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(0);
+  const [openSettingsToBadgesRewards, setOpenSettingsToBadgesRewards] = useState<boolean>(false);
 
   // Creator All Likes real-time list from Firebase (reels + posts)
   const [firebaseCreatorLikeItems, setFirebaseCreatorLikeItems] = useState<CreatorLikeContentItem[]>([]);
@@ -259,7 +274,7 @@ export default function App() {
     // Listen for Firebase Auth user state changes
     const unsubscribe = subscribeToAuthState(async (user) => {
       if (isMounted) setAuthReady(true);
-      if (isGoogleReauthInProgress()) {
+      if (isGoogleReauthInProgress() || isPhoneAuthRegistrationInProgress()) {
         return;
       }
       if (user) {
@@ -302,9 +317,11 @@ export default function App() {
           }
 
           const langSyncedProfile = syncLanguageAfterSignIn(resolved.profile);
-          setUserProfile(langSyncedProfile);
+          const withReferralCode = await ensureUserReferralCodeInFirebase(langSyncedProfile);
+          const finalSyncedProfile = await reconcileExpiredBadges(withReferralCode, getSyncedNowMs());
+          setUserProfile(finalSyncedProfile);
           setDiamonds(
-            langSyncedProfile.isGuest ? 0 : Math.max(0, langSyncedProfile.diamonds ?? 0)
+            finalSyncedProfile.isGuest ? 0 : Math.max(0, finalSyncedProfile.diamonds ?? 0)
           );
           setHasEnteredApp(true);
           setAuthModalOpen(false);
@@ -329,6 +346,92 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Sync server time offset on mount
+  useEffect(() => {
+    let mounted = true;
+    void syncServerTimeOffset().then((offset) => {
+      if (mounted) setServerTimeOffsetMs(offset);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Load & subscribe to real-time launch offer config once Auth is ready and user enters the app
+  useEffect(() => {
+    if (!authReady || !hasEnteredApp) return;
+    let mounted = true;
+    void getOrInitRewardsConfig().then((cfg) => {
+      if (mounted) setRewardsConfig(cfg);
+    });
+    const unsubCfg = subscribeToRewardsConfig((cfg) => {
+      if (mounted) setRewardsConfig(cfg);
+    });
+    return () => {
+      mounted = false;
+      unsubCfg();
+    };
+  }, [authReady, hasEnteredApp]);
+
+  // Keep referral & badge progress synced in real time while signed in
+  useEffect(() => {
+    const uid = userProfile.uid;
+    if (!uid || userProfile.isGuest || uid === 'guest_user') {
+      return;
+    }
+    const unsub = subscribeToUserProfileDoc(uid, (patch) => {
+      setUserProfile((prev) => {
+        if (prev.uid !== uid || prev.isGuest) return prev;
+        const merged: UserProfile = {
+          ...prev,
+          referralCode: typeof patch.referralCode === 'string' && patch.referralCode ? patch.referralCode : prev.referralCode,
+          successfulReferrals:
+            typeof patch.successfulReferrals === 'number'
+              ? Math.max(0, patch.successfulReferrals)
+              : prev.successfulReferrals,
+          totalLifetimeReferrals:
+            typeof patch.totalLifetimeReferrals === 'number'
+              ? Math.max(0, patch.totalLifetimeReferrals)
+              : prev.totalLifetimeReferrals,
+          referredBy: typeof patch.referredBy === 'string' ? patch.referredBy : prev.referredBy,
+          referredByCode: typeof patch.referredByCode === 'string' ? patch.referredByCode : prev.referredByCode,
+          isBlueTick: typeof patch.isBlueTick === 'boolean' ? patch.isBlueTick : prev.isBlueTick,
+          isPremium: typeof patch.isPremium === 'boolean' ? patch.isPremium : prev.isPremium,
+          blueBadgeActivatedAt:
+            typeof patch.blueBadgeActivatedAt === 'number'
+              ? patch.blueBadgeActivatedAt
+              : prev.blueBadgeActivatedAt,
+          blueBadgeExpiresAt:
+            typeof patch.blueBadgeExpiresAt === 'number'
+              ? patch.blueBadgeExpiresAt
+              : prev.blueBadgeExpiresAt,
+          premiumActivatedAt:
+            typeof patch.premiumActivatedAt === 'number'
+              ? patch.premiumActivatedAt
+              : prev.premiumActivatedAt,
+          premiumBadgeExpiresAt:
+            typeof patch.premiumBadgeExpiresAt === 'number'
+              ? patch.premiumBadgeExpiresAt
+              : prev.premiumBadgeExpiresAt,
+          blueBadgeClaimCount:
+            typeof patch.blueBadgeClaimCount === 'number'
+              ? patch.blueBadgeClaimCount
+              : prev.blueBadgeClaimCount,
+          premiumBadgeClaimCount:
+            typeof patch.premiumBadgeClaimCount === 'number'
+              ? patch.premiumBadgeClaimCount
+              : prev.premiumBadgeClaimCount,
+          badgeExpiryDate:
+            typeof patch.badgeExpiryDate === 'number'
+              ? patch.badgeExpiryDate
+              : prev.badgeExpiryDate,
+        };
+        return merged;
+      });
+    });
+    return () => unsub();
+  }, [userProfile.uid, userProfile.isGuest]);
 
   // Load saved Reels from Firebase once Auth is ready and the user has entered the app
   useEffect(() => {
@@ -1389,6 +1492,8 @@ export default function App() {
   const handleToggleGoldenTheme = () => {
     playClickSound();
     setUserProfile((prev) => {
+      const status = getEffectiveBadgeStatus(prev, getSyncedNowMs());
+      if (!status.isPremiumActive) return prev;
       const next = { ...prev, goldenThemeEnabled: !prev.goldenThemeEnabled };
       saveUserProfileToFirebase(next);
       return next;
@@ -1636,10 +1741,22 @@ export default function App() {
       const others = prev.filter((s) => s.id !== myUid && s.userId !== myUid);
       return [updatedStory, ...others];
     });
+    setUserProfile((prev) => {
+      if (prev.isGuest || !prev.uid || prev.uid === 'guest_user') return prev;
+      const existingArchive = Array.isArray(prev.storyArchive) ? prev.storyArchive : [];
+      const deduped = [
+        stampedSlide,
+        ...existingArchive.filter((s) => s.id !== stampedSlide.id),
+      ].slice(0, 50);
+      return { ...prev, storyArchive: deduped };
+    });
     showToast('स्टोरी लग गई! ✨', 'आपकी स्टोरी Firebase में सेव हो गई है (24 घंटे तक दिखेगी)।');
 
     try {
-      await saveStoryToFirebase(updatedStory);
+      await Promise.all([
+        saveStoryToFirebase(updatedStory),
+        archiveUserStorySlideInFirebase(userProfileRef.current, stampedSlide),
+      ]);
     } catch (err) {
       console.warn('Failed to save story to Firebase:', err);
       showToast('त्रुटि', 'स्टोरी सेव करने में समस्या आई।');
@@ -2234,10 +2351,12 @@ export default function App() {
     }
 
     const langSyncedProfile = syncLanguageAfterSignIn(resolved.profile);
+    const withReferralCode = await ensureUserReferralCodeInFirebase(langSyncedProfile);
+    const finalSyncedProfile = await reconcileExpiredBadges(withReferralCode, getSyncedNowMs());
     const activeBundle = translations[languageRef.current];
-    setUserProfile(langSyncedProfile);
+    setUserProfile(finalSyncedProfile);
     setDiamonds(
-      langSyncedProfile.isGuest ? 0 : Math.max(0, langSyncedProfile.diamonds ?? 0)
+      finalSyncedProfile.isGuest ? 0 : Math.max(0, finalSyncedProfile.diamonds ?? 0)
     );
     setHasEnteredApp(true);
     if (redirectHome) {
@@ -2249,7 +2368,7 @@ export default function App() {
     } else {
       showToast(
         activeBundle.toasts.welcomeTitle,
-        activeBundle.toasts.welcomeDesc(langSyncedProfile.name || langSyncedProfile.username)
+        activeBundle.toasts.welcomeDesc(finalSyncedProfile.name || finalSyncedProfile.username)
       );
     }
   };
@@ -2652,6 +2771,14 @@ export default function App() {
                     setSearchInitialUser(fullProfile);
                     setSearchVisible(true);
                   }}
+                  myStorySlides={myDbStory?.slides || []}
+                  onOpenStoryCreate={handleOpenStoryCreate}
+                  rewardsConfig={rewardsConfig}
+                  serverTimeOffsetMs={serverTimeOffsetMs}
+                  onOpenBadgesRewards={() => {
+                    setOpenSettingsToBadgesRewards(true);
+                    setSettingsVisible(true);
+                  }}
                 />
               </div>
             )}
@@ -2707,7 +2834,7 @@ export default function App() {
               className={`w-6 h-6 rounded-full p-[1.5px] transition-all ${
                 activeTab === 'Profile' ? 'ring-2' : ''
               }`}
-              style={{ borderColor: getActiveThemeColorHex(userProfile) }}
+              style={{ borderColor: getActiveThemeColorHex(userProfile, Date.now() + serverTimeOffsetMs) }}
             >
               {userProfile.avatarUrl ? (
                 <img
@@ -2833,7 +2960,10 @@ export default function App() {
         {/* SETTINGS & PRIVACY MODAL */}
         <SettingsModal
           isOpen={settingsVisible}
-          onClose={() => setSettingsVisible(false)}
+          onClose={() => {
+            setSettingsVisible(false);
+            setOpenSettingsToBadgesRewards(false);
+          }}
           onLogout={handleLogout}
           dailyFollows={userProfile.dailyFollows}
           isPrivate={userProfile.isPrivate}
@@ -2850,8 +2980,15 @@ export default function App() {
           onAcceptFollowRequest={handleAcceptFollowRequest}
           onDeclineFollowRequest={handleDeclineFollowRequest}
           onLanguageChange={handleChangeLanguage}
+          rewardsConfig={rewardsConfig}
+          serverTimeOffsetMs={serverTimeOffsetMs}
+          initialSubModal={openSettingsToBadgesRewards ? 'badges-rewards' : null}
+          onProfileUpdated={(updated) => setUserProfile(updated)}
+          onRewardsConfigUpdated={(cfg) => setRewardsConfig(cfg)}
+          onShowToast={showToast}
           onOpenAuth={() => {
             setSettingsVisible(false);
+            setOpenSettingsToBadgesRewards(false);
             setAuthModalOpen(true);
           }}
           onTogglePrivacy={() => {
