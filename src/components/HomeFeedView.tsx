@@ -39,6 +39,7 @@ interface HomeFeedViewProps {
   setFeedType: (feed: FeedType) => void;
   onOpenStory: (index: number) => void;
   onOpenStoryCreate: () => void;
+  onOpenStoryGalleryUpload?: () => void;
   onOpenSpin: () => void;
   onOpenNotifications: () => void;
   unreadNotificationsCount?: number;
@@ -60,6 +61,7 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
   setFeedType,
   onOpenStory,
   onOpenStoryCreate,
+  onOpenStoryGalleryUpload,
   onOpenSpin,
   onOpenNotifications,
   unreadNotificationsCount = 0,
@@ -360,7 +362,7 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
                   onClick={(e) => {
                     e.stopPropagation();
                     playClickSound();
-                    onOpenStoryCreate();
+                    (onOpenStoryGalleryUpload || onOpenStoryCreate)();
                   }}
                   aria-label={t.home.addStoryTitle}
                   title={t.home.addStoryTitle}

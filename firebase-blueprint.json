@@ -98,6 +98,7 @@
         "totalLikes": { "type": "number" },
         "totalViews": { "type": "number" },
         "diamonds": { "type": "number" },
+        "lastGiftSpinAt": { "type": "number", "description": "Epoch timestamp (ms) when the user last spun the 3-hour Reel Gift wheel" },
         "isBlueTick": { "type": "boolean" },
         "isPremium": { "type": "boolean" },
         "followingList": { "type": "array" },

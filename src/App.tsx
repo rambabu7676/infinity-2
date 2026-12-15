@@ -33,7 +33,16 @@ import { StoryViewerModal } from './components/StoryViewerModal';
 import { StoryCreateModal } from './components/StoryCreateModal';
 import { AuthModal } from './components/AuthModal';
 import { MessagesModal, NotificationsModal, SearchModal } from './components/HeaderModals';
-import { playClickSound, playLikePop } from './utils/audio';
+import confetti from 'canvas-confetti';
+import { playClickSound, playLikePop, playWinChime } from './utils/audio';
+import {
+  uploadMediaToCloudinary,
+  readVideoDurationSeconds,
+  MAX_VIDEO_SIZE_BYTES,
+  MAX_REEL_DURATION_SECONDS,
+  getVideoTooLargeMessage,
+  formatUploadErrorMessage,
+} from './utils/cloudinary';
 import { RefreshResultStatus } from './hooks/usePullToRefresh';
 import {
   saveReelToFirebase,
@@ -50,6 +59,7 @@ import {
   savePostToFirebase,
   saveUserProfileToFirebase,
   saveUserDiamondsToFirebase,
+  sendTestDiamondsToCreatorInFirebase,
   getUserProfileFromFirebase,
   updateUserProfileDetailsInFirebase,
   reportReelInFirebase,
@@ -98,6 +108,12 @@ import {
   recordDailyVideoUploadInFirebase,
   normalizeDailyVideoUploadStats,
 } from './firebase/services';
+import {
+  MAX_HASHTAGS,
+  HASHTAG_LIMIT_ERROR_MESSAGE,
+  countHashtags,
+  enforceHashtagLimit,
+} from './utils/hashtags';
 import { auth } from './firebase/config';
 import {
   subscribeToAuthState,
@@ -134,7 +150,7 @@ export default function App() {
   const [isCameraRecording, setIsCameraRecording] = useState(false);
   const pageSwipeTouchRef = useRef<{ startX: number; startY: number; blocked: boolean } | null>(null);
   const [feedType, setFeedType] = useState<FeedType>('ForYou'); // ForYou | Following
-  const [createMode, setCreateMode] = useState<CreateMode>('Reel'); // Post | Story | Reel | Live
+  const [createMode, setCreateMode] = useState<CreateMode>('Reel'); // Post | Reel | Live
 
   // View Layout Mode (Mobile Device Frame vs Wide Responsive)
   const [isMobileFrame, setIsMobileFrame] = useState(true);
@@ -144,6 +160,7 @@ export default function App() {
   const [shareSheetReel, setShareSheetReel] = useState<ReelItem | null>(null);
   const [settingsVisible, setSettingsVisible] = useState(false);
   const [spinModalVisible, setSpinModalVisible] = useState(false);
+  const spinSourceRef = useRef<'reel_gift' | 'other'>('other');
   const [videoUploadModalVisible, setVideoUploadModalVisible] = useState(false);
   const [messagesVisible, setMessagesVisible] = useState(false);
   const [notificationsVisible, setNotificationsVisible] = useState(false);
@@ -173,6 +190,10 @@ export default function App() {
   const [storyViewerOpen, setStoryViewerOpen] = useState(false);
   const [activeStoryIndex, setActiveStoryIndex] = useState(0);
   const [storyCreateOpen, setStoryCreateOpen] = useState(false);
+  const storyGalleryInputRef = useRef<HTMLInputElement>(null);
+  const isUploadingDirectStoryRef = useRef(false);
+  const [isUploadingDirectStory, setIsUploadingDirectStory] = useState(false);
+  const [directStoryUploadProgress, setDirectStoryUploadProgress] = useState(0);
 
   // Notification Toast State
   const [toastMessage, setToastMessage] = useState<{ title: string; desc: string } | null>(null);
@@ -381,10 +402,22 @@ export default function App() {
       return;
     }
     const unsub = subscribeToUserProfileDoc(uid, (patch) => {
+      if (typeof patch.diamonds === 'number') {
+        const syncedDiamonds = Math.max(0, Math.floor(patch.diamonds));
+        setDiamonds(syncedDiamonds);
+      }
       setUserProfile((prev) => {
         if (prev.uid !== uid || prev.isGuest) return prev;
         const merged: UserProfile = {
           ...prev,
+          diamonds:
+            typeof patch.diamonds === 'number'
+              ? Math.max(0, Math.floor(patch.diamonds))
+              : prev.diamonds,
+          lastGiftSpinAt:
+            typeof patch.lastGiftSpinAt === 'number' && Number.isFinite(patch.lastGiftSpinAt)
+              ? Math.max(0, Math.floor(patch.lastGiftSpinAt))
+              : prev.lastGiftSpinAt,
           referralCode: typeof patch.referralCode === 'string' && patch.referralCode ? patch.referralCode : prev.referralCode,
           successfulReferrals:
             typeof patch.successfulReferrals === 'number'
@@ -923,12 +956,85 @@ export default function App() {
       return;
     }
     const nextDiamonds = Math.max(0, diamonds + win);
+    const usedReelGiftAt =
+      spinSourceRef.current === 'reel_gift'
+        ? Math.max(1, Math.floor(Date.now() + serverTimeOffsetMs))
+        : undefined;
     setDiamonds(nextDiamonds);
     setUserProfile((prev) =>
-      prev.uid === current.uid && !prev.isGuest ? { ...prev, diamonds: nextDiamonds } : prev
+      prev.uid === current.uid && !prev.isGuest
+        ? {
+            ...prev,
+            diamonds: nextDiamonds,
+            ...(usedReelGiftAt ? { lastGiftSpinAt: usedReelGiftAt } : {}),
+          }
+        : prev
     );
-    void saveUserDiamondsToFirebase(current, nextDiamonds);
+    void saveUserDiamondsToFirebase(current, nextDiamonds, usedReelGiftAt);
     showToast(t.toasts.spinWinTitle, t.toasts.spinWinDesc(win));
+  };
+
+  const handleSendDiamondsToCreator = async (
+    reel: ReelItem,
+    amount: number
+  ): Promise<{ success: boolean; error?: string; nextDiamonds?: number }> => {
+    const current = userProfileRef.current;
+    if (current.isGuest || !current.uid || current.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return { success: false, error: t.common.pleaseLogin };
+    }
+
+    const safeAmount = Math.floor(amount);
+    if (!Number.isFinite(safeAmount) || safeAmount < 1 || safeAmount > 7) {
+      return { success: false, error: 'कृपया 1 से 7 Diamond के बीच चुनें।' };
+    }
+
+    if (diamonds < safeAmount) {
+      return {
+        success: false,
+        error: `आपके पास पर्याप्त डायमंड नहीं हैं। (मौजूदा बैलेंस: 💎 ${diamonds})`,
+      };
+    }
+
+    const res = await sendTestDiamondsToCreatorInFirebase(
+      { ...current, diamonds },
+      { uid: reel.uid, username: reel.user },
+      safeAmount
+    );
+
+    if (!res.success) {
+      if (res.error === 'insufficient_diamonds') {
+        return {
+          success: false,
+          error: `आपके पास पर्याप्त डायमंड नहीं हैं। (मौजूदा बैलेंस: 💎 ${diamonds})`,
+        };
+      }
+      if (res.error === 'self_gift') {
+        return {
+          success: false,
+          error: 'आप अपनी खुद की Reel को डायमंड नहीं भेज सकते।',
+        };
+      }
+      if (res.error === 'guest') {
+        return { success: false, error: t.common.pleaseLogin };
+      }
+      return {
+        success: false,
+        error: 'डायमंड भेजने में समस्या आई। कृपया फिर से प्रयास करें।',
+      };
+    }
+
+    const nextBalance =
+      typeof res.nextDiamonds === 'number'
+        ? res.nextDiamonds
+        : Math.max(0, diamonds - safeAmount);
+
+    setDiamonds(nextBalance);
+    setUserProfile((prev) =>
+      prev.uid === current.uid && !prev.isGuest ? { ...prev, diamonds: nextBalance } : prev
+    );
+
+    return { success: true, nextDiamonds: nextBalance };
   };
 
   const handleLogout = async () => {
@@ -1561,6 +1667,7 @@ export default function App() {
     }
     const reelWithTimestamp: ReelItem = {
       ...newReel,
+      title: enforceHashtagLimit(newReel.title || '').text,
       ...(isRealUser && userProfile.uid ? { uid: userProfile.uid } : {}),
       timestamp: newReel.timestamp || Date.now(),
       createdAt: newReel.createdAt || 'Just now',
@@ -1675,6 +1782,132 @@ export default function App() {
       return;
     }
     setStoryCreateOpen(true);
+  };
+
+  const handleOpenDirectStoryGallery = () => {
+    playClickSound();
+    if (isGuestUser || !myUid) {
+      showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
+      return;
+    }
+    if (isUploadingDirectStoryRef.current) {
+      return;
+    }
+    storyGalleryInputRef.current?.click();
+  };
+
+  const handleDirectStoryGalleryFileSelected = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    if (isGuestUser || !myUid) {
+      showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
+      return;
+    }
+    if (isUploadingDirectStoryRef.current) return;
+
+    const lowerName = (file.name || '').toLowerCase();
+    const isVideo =
+      file.type.startsWith('video/') ||
+      /\.(mp4|mov|webm|m4v|3gp|avi|mkv)$/.test(lowerName);
+    const isImage =
+      file.type.startsWith('image/') ||
+      /\.(jpg|jpeg|png|webp|gif|heic|heif|bmp)$/.test(lowerName);
+
+    if (!isVideo && !isImage) {
+      showToast(
+        language === 'hi' ? 'अमान्य फ़ाइल' : 'Invalid File',
+        language === 'hi'
+          ? 'कृपया गैलरी से फोटो या वीडियो चुनें।'
+          : 'Please choose a photo or video from Gallery.'
+      );
+      return;
+    }
+
+    let detectedDurationSec: number | undefined;
+    if (isVideo) {
+      if (file.size > MAX_VIDEO_SIZE_BYTES) {
+        showToast(
+          language === 'hi' ? 'फ़ाइल बड़ी है' : 'File Too Large',
+          getVideoTooLargeMessage(language === 'hi')
+        );
+        return;
+      }
+      try {
+        const duration = await readVideoDurationSeconds(file);
+        if (Number.isFinite(duration) && duration > 0) {
+          if (duration > MAX_REEL_DURATION_SECONDS + 0.5) {
+            showToast(
+              language === 'hi' ? 'वीडियो लंबा है' : 'Video Too Long',
+              getVideoTooLargeMessage(language === 'hi')
+            );
+            return;
+          }
+          detectedDurationSec = duration;
+        }
+      } catch {
+        // Proceed if browser metadata probing is unavailable for this container
+      }
+    }
+
+    isUploadingDirectStoryRef.current = true;
+    setIsUploadingDirectStory(true);
+    setDirectStoryUploadProgress(5);
+
+    try {
+      const cloudResult = await uploadMediaToCloudinary(file, {
+        folder: 'stories',
+        resourceType: isVideo ? 'video' : 'image',
+        maxDimension: 1080,
+        onProgress: (pct) => setDirectStoryUploadProgress(pct),
+      });
+
+      const now = Date.now();
+      const videoDurationSec =
+        isVideo && typeof cloudResult.duration === 'number' && cloudResult.duration > 0
+          ? Math.min(30, Math.max(5, Math.round(cloudResult.duration)))
+          : isVideo && typeof detectedDurationSec === 'number' && detectedDurationSec > 0
+          ? Math.min(30, Math.max(5, Math.round(detectedDurationSec)))
+          : 5;
+
+      const newSlide: StorySlide = {
+        id: `slide-${now}`,
+        mediaUrl: cloudResult.optimizedUrl || cloudResult.secureUrl,
+        mediaType: isVideo ? 'video' : 'image',
+        duration: videoDurationSec,
+        createdAt: 'Just now',
+        timestamp: now,
+        expiresAt: now + STORY_TTL_MS,
+        cloudinary: cloudResult,
+      };
+
+      playWinChime();
+      try {
+        confetti({
+          particleCount: 50,
+          spread: 60,
+          origin: { y: 0.6 },
+          colors: ['#00FF88', '#00E5FF', '#FFD700', '#FFFFFF'],
+        });
+      } catch {
+        // fallback if confetti unavailable
+      }
+
+      await handleAddStorySlide(newSlide);
+    } catch (err) {
+      console.warn('Direct story upload error:', err);
+      showToast(
+        language === 'hi' ? 'अपलोड विफल' : 'Upload Failed',
+        formatUploadErrorMessage(err, language === 'hi')
+      );
+    } finally {
+      isUploadingDirectStoryRef.current = false;
+      setIsUploadingDirectStory(false);
+      setDirectStoryUploadProgress(0);
+    }
   };
 
   const handleOpenStory = (index: number) => {
@@ -1957,6 +2190,9 @@ export default function App() {
     const clean = newCaption.trim();
     if (!clean) {
       return { success: false, error: t.toasts.captionEmptyError };
+    }
+    if (countHashtags(clean) > MAX_HASHTAGS) {
+      return { success: false, error: HASHTAG_LIMIT_ERROR_MESSAGE };
     }
 
     try {
@@ -2622,6 +2858,35 @@ export default function App() {
         }`}
       >
 
+        {/* Shared hidden Gallery input for unified direct Story upload (Home & Profile blue '+' buttons) */}
+        <input
+          ref={storyGalleryInputRef}
+          type="file"
+          accept="image/*,video/*"
+          className="hidden"
+          onChange={handleDirectStoryGalleryFileSelected}
+        />
+
+        {/* Direct Story Uploading Progress Banner */}
+        {isUploadingDirectStory && (
+          <div className="absolute top-12 left-4 right-4 z-40 bg-[#101B24] border border-[#0095F6]/50 rounded-xl p-3 shadow-2xl flex items-center gap-3 animate-slideDown">
+            <div className="w-4 h-4 rounded-full border-2 border-[#0095F6]/30 border-t-[#0095F6] animate-spin shrink-0" />
+            <div className="flex-1 min-w-0">
+              <p className="text-xs font-bold text-white">
+                {language === 'hi'
+                  ? `स्टोरी अपलोड हो रही है... ${directStoryUploadProgress}%`
+                  : `Uploading Story... ${directStoryUploadProgress}%`}
+              </p>
+              <div className="w-full h-1 bg-zinc-800 rounded-full overflow-hidden mt-1.5">
+                <div
+                  className="h-full bg-[#0095F6] transition-all duration-200"
+                  style={{ width: `${Math.max(8, directStoryUploadProgress)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* Toast Notification Banner */}
         {toastMessage && (
           <div className="absolute top-12 left-4 right-4 z-40 bg-[#1A231D] border border-emerald-500/40 rounded-xl p-3 shadow-2xl flex items-start gap-2.5 animate-slideDown">
@@ -2667,7 +2932,11 @@ export default function App() {
                 setFeedType={setFeedType}
                 onOpenStory={handleOpenStory}
                 onOpenStoryCreate={handleOpenStoryCreate}
-                onOpenSpin={() => setSpinModalVisible(true)}
+                onOpenStoryGalleryUpload={handleOpenDirectStoryGallery}
+                onOpenSpin={() => {
+                  spinSourceRef.current = 'other';
+                  setSpinModalVisible(true);
+                }}
                 unreadNotificationsCount={
                   notifications.filter((n) => !n.read).length + incomingFollowRequests.length
                 }
@@ -2761,7 +3030,10 @@ export default function App() {
                   onSaveProfileEdit={handleSaveProfileEdit}
                   onToggleFollow={handleToggleFollow}
                   onOpenAuth={() => setAuthModalOpen(true)}
-                  onOpenSpin={() => setSpinModalVisible(true)}
+                  onOpenSpin={() => {
+                    spinSourceRef.current = 'other';
+                    setSpinModalVisible(true);
+                  }}
                   blockedUsernames={blockedByMeUsernames}
                   blockedByUsernames={blockedByUsernames}
                   sentFollowRequestUsernames={sentFollowRequestUsernames}
@@ -2773,6 +3045,7 @@ export default function App() {
                   }}
                   myStorySlides={myDbStory?.slides || []}
                   onOpenStoryCreate={handleOpenStoryCreate}
+                  onOpenStoryGalleryUpload={handleOpenDirectStoryGallery}
                   rewardsConfig={rewardsConfig}
                   serverTimeOffsetMs={serverTimeOffsetMs}
                   onOpenBadgesRewards={() => {
@@ -2893,7 +3166,12 @@ export default function App() {
             )}
             currentReel={selectedVideo}
             onClose={() => setSelectedVideo(null)}
-            onOpenSpin={() => setSpinModalVisible(true)}
+            onOpenSpin={() => {
+              spinSourceRef.current = 'reel_gift';
+              setSpinModalVisible(true);
+            }}
+            lastGiftSpinAt={userProfile.lastGiftSpinAt}
+            serverTimeOffsetMs={serverTimeOffsetMs}
             onToggleLike={handleToggleLike}
             onToggleSave={handleToggleSave}
             onToggleFollow={handleToggleFollow}
@@ -2917,6 +3195,8 @@ export default function App() {
             onBlockUser={handleBlockUser}
             onEditReelCaption={handleEditReelCaption}
             onDeleteReel={handleDeleteReel}
+            currentUserDiamonds={diamonds}
+            onSendDiamondsToCreator={handleSendDiamondsToCreator}
             onAddToStory={(reelToShare) => {
               if (isGuestUser) {
                 showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
@@ -3010,7 +3290,10 @@ export default function App() {
         {/* SPIN TO WIN MODAL */}
         <SpinWheelModal
           isOpen={spinModalVisible}
-          onClose={() => setSpinModalVisible(false)}
+          onClose={() => {
+            spinSourceRef.current = 'other';
+            setSpinModalVisible(false);
+          }}
           onWin={handleSpinWin}
           currentDiamonds={diamonds}
         />

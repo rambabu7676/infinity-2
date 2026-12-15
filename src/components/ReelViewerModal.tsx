@@ -39,6 +39,12 @@ import { sanitizeComment, VOICE_SUGGESTIONS } from '../utils/moderation';
 import { recordVerifiedReelView } from '../utils/monetization';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
+  MAX_HASHTAGS,
+  HASHTAG_LIMIT_ERROR_MESSAGE,
+  countHashtags,
+  enforceHashtagLimit,
+} from '../utils/hashtags';
+import {
   getReelCommentsPageFromFirebase,
   getCommentRepliesFromFirebase,
   saveCommentReplyToFirebase,
@@ -75,6 +81,13 @@ interface ReelViewerModalProps {
   onBlockUser?: (target: { username: string; avatarUrl?: string }) => Promise<void> | void;
   onEditReelCaption?: (reelId: string, newCaption: string) => Promise<{ success: boolean; error?: string }>;
   onDeleteReel?: (reelId: string) => Promise<{ success: boolean; error?: string }>;
+  currentUserDiamonds?: number;
+  onSendDiamondsToCreator?: (
+    reel: ReelItem,
+    amount: number
+  ) => Promise<{ success: boolean; error?: string; nextDiamonds?: number }>;
+  lastGiftSpinAt?: number | null;
+  serverTimeOffsetMs?: number;
 }
 
 export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
@@ -106,6 +119,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   onBlockUser,
   onEditReelCaption,
   onDeleteReel,
+  currentUserDiamonds = 0,
+  onSendDiamondsToCreator,
+  lastGiftSpinAt = null,
+  serverTimeOffsetMs = 0,
 }) => {
   const { t } = useLanguage();
   // Video playback states
@@ -140,6 +157,13 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   const [isDeletingReel, setIsDeletingReel] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
 
+  // 💎 Test Diamond Gift States (Reel Creator Gifting)
+  const [showDiamondGiftModal, setShowDiamondGiftModal] = useState(false);
+  const [selectedGiftAmount, setSelectedGiftAmount] = useState<number | null>(null);
+  const [isSendingDiamonds, setIsSendingDiamonds] = useState(false);
+  const [diamondGiftError, setDiamondGiftError] = useState<string | null>(null);
+  const [diamondGiftSuccess, setDiamondGiftSuccess] = useState<string | null>(null);
+
   // Comment input, pagination, replies & delete menu states
   const [commentInput, setCommentInput] = useState('');
   const commentInputRef = useRef<HTMLInputElement | null>(null);
@@ -170,6 +194,28 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   // Current reel index in the reels list
   const currentIndex = currentReel ? reels.findIndex((r) => r.id === currentReel.id) : -1;
 
+  // 🎁 3-Hour Reel Gift Availability (persists until user actually spins the wheel)
+  const REEL_GIFT_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+  const [giftNowMs, setGiftNowMs] = useState<number>(() => Date.now() + serverTimeOffsetMs);
+
+  useEffect(() => {
+    const now = Date.now() + serverTimeOffsetMs;
+    setGiftNowMs(now);
+    if (!lastGiftSpinAt || lastGiftSpinAt <= 0) return;
+    const remaining = lastGiftSpinAt + REEL_GIFT_COOLDOWN_MS - now;
+    if (remaining <= 0) return;
+    const timeoutMs = Math.min(remaining + 200, 2147483647);
+    const timer = window.setTimeout(() => {
+      setGiftNowMs(Date.now() + serverTimeOffsetMs);
+    }, timeoutMs);
+    return () => window.clearTimeout(timer);
+  }, [lastGiftSpinAt, serverTimeOffsetMs]);
+
+  const isReelGiftAvailable =
+    !lastGiftSpinAt ||
+    lastGiftSpinAt <= 0 ||
+    giftNowMs >= lastGiftSpinAt + REEL_GIFT_COOLDOWN_MS;
+
   // Video element setup & auto-play
   useEffect(() => {
     setShowEditCaptionModal(false);
@@ -177,6 +223,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     setShowDeleteConfirm(false);
     setDeleteError(null);
     setShowMoreMenu(false);
+    setShowDiamondGiftModal(false);
+    setSelectedGiftAmount(null);
+    setDiamondGiftError(null);
+    setDiamondGiftSuccess(null);
     if (currentReel && videoRef.current) {
       videoRef.current.currentTime = 0;
       videoRef.current.play().catch(() => {
@@ -223,7 +273,8 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
         showMoreMenu ||
         showBlockConfirm ||
         showEditCaptionModal ||
-        showDeleteConfirm
+        showDeleteConfirm ||
+        showDiamondGiftModal
       )
         return;
       if (e.key === 'ArrowDown') {
@@ -247,12 +298,22 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     showBlockConfirm,
     showEditCaptionModal,
     showDeleteConfirm,
+    showDiamondGiftModal,
   ]);
 
   // Mouse wheel scroll to next / prev reel
   const lastScrollTime = useRef<number>(0);
   const handleWheel = (e: React.WheelEvent) => {
-    if (showCommentsDrawer || showShareModal) return;
+    if (
+      showCommentsDrawer ||
+      showShareModal ||
+      showDiamondGiftModal ||
+      showMoreMenu ||
+      showBlockConfirm ||
+      showEditCaptionModal ||
+      showDeleteConfirm
+    )
+      return;
     const now = Date.now();
     if (now - lastScrollTime.current < 650) return;
     if (e.deltaY > 35) {
@@ -267,11 +328,28 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   // Touch swipe support (Up / Down)
   const touchStartY = useRef<number | null>(null);
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (showCommentsDrawer || showShareModal) return;
+    if (
+      showCommentsDrawer ||
+      showShareModal ||
+      showDiamondGiftModal ||
+      showMoreMenu ||
+      showBlockConfirm ||
+      showEditCaptionModal ||
+      showDeleteConfirm
+    )
+      return;
     touchStartY.current = e.touches[0].clientY;
   };
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (showCommentsDrawer || showShareModal) {
+    if (
+      showCommentsDrawer ||
+      showShareModal ||
+      showDiamondGiftModal ||
+      showMoreMenu ||
+      showBlockConfirm ||
+      showEditCaptionModal ||
+      showDeleteConfirm
+    ) {
       touchStartY.current = null;
       return;
     }
@@ -933,12 +1011,6 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
             <ChevronLeft size={24} strokeWidth={2.5} />
           </button>
 
-          {/* Reels Title */}
-          <div className="flex items-center gap-1.5 bg-black/40 backdrop-blur-md px-3 py-1 rounded-full border border-white/10 drop-shadow-md">
-            <span className="w-2 h-2 rounded-full bg-[#00FF88] animate-pulse" />
-            <span className="text-white text-xs font-bold tracking-wide">{t.reelViewer.headerTitle}</span>
-          </div>
-
           {/* Right Controls: Permanent Volume Button & Spin Button */}
           <div className="flex items-center gap-2">
             {/* Permanent Volume/Speaker Toggle */}
@@ -959,16 +1031,93 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               )}
             </button>
 
-            {/* Test Diamonds Shortcut */}
-            <button
-              onClick={onOpenSpin}
-              className="px-2.5 py-1 rounded-full bg-gradient-to-tr from-amber-400 to-emerald-400 text-black text-[11px] font-extrabold flex items-center gap-1 transition-transform hover:scale-105 active:scale-95 shadow-md"
-              title={t.reelViewer.spinTitle}
-              aria-label={t.reelViewer.spinTitle}
-            >
-              <Sparkles size={14} strokeWidth={2.5} />
-              <span>{t.reelViewer.spinTitle}</span>
-            </button>
+            {/* 3-Hour Gift Spin Shortcut */}
+            {isReelGiftAvailable && (
+              <button
+                type="button"
+                onClick={() => {
+                  playClickSound();
+                  onOpenSpin();
+                }}
+                className="p-1 bg-transparent flex items-center justify-center transition-transform hover:scale-110 active:scale-90 cursor-pointer"
+                title={t.reelViewer.spinTitle}
+                aria-label={t.reelViewer.spinTitle}
+              >
+                <svg
+                  viewBox="0 0 28 28"
+                  fill="none"
+                  xmlns="http://www.w3.org/2000/svg"
+                  className="w-7 h-7 drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]"
+                  aria-hidden="true"
+                >
+                  <defs>
+                    <linearGradient id="reelPremiumGiftBox" x1="5" y1="11" x2="23" y2="25" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor="#FF4D79" />
+                      <stop offset="55%" stopColor="#E11D48" />
+                      <stop offset="100%" stopColor="#9F1239" />
+                    </linearGradient>
+                    <linearGradient id="reelPremiumGiftLid" x1="3" y1="8" x2="25" y2="13" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor="#FB7185" />
+                      <stop offset="50%" stopColor="#F43F5E" />
+                      <stop offset="100%" stopColor="#BE123C" />
+                    </linearGradient>
+                    <linearGradient id="reelPremiumGiftGold" x1="10" y1="2" x2="18" y2="25" gradientUnits="userSpaceOnUse">
+                      <stop offset="0%" stopColor="#FEF08A" />
+                      <stop offset="45%" stopColor="#FACC15" />
+                      <stop offset="100%" stopColor="#CA8A04" />
+                    </linearGradient>
+                  </defs>
+                  {/* Box base */}
+                  <rect
+                    x="5"
+                    y="12"
+                    width="18"
+                    height="12.5"
+                    rx="2.6"
+                    fill="url(#reelPremiumGiftBox)"
+                    stroke="#FDA4AF"
+                    strokeWidth="0.65"
+                  />
+                  {/* Lid shadow */}
+                  <rect x="5" y="12" width="18" height="2" fill="#4C0519" opacity="0.32" />
+                  {/* Box lid */}
+                  <rect
+                    x="3.5"
+                    y="8.2"
+                    width="21"
+                    height="4.4"
+                    rx="1.6"
+                    fill="url(#reelPremiumGiftLid)"
+                    stroke="#FECDD3"
+                    strokeWidth="0.7"
+                  />
+                  {/* Vertical golden ribbon */}
+                  <rect x="12.1" y="8.2" width="3.8" height="16.3" rx="0.6" fill="url(#reelPremiumGiftGold)" />
+                  {/* Horizontal golden ribbon across box */}
+                  <rect x="5" y="16.8" width="18" height="2.4" fill="url(#reelPremiumGiftGold)" opacity="0.9" />
+                  {/* Left bow loop */}
+                  <path
+                    d="M13.6 8.3C11.4 8.3 8.2 7.2 8.2 5C8.2 3.6 9.5 2.9 10.8 3.3C12.3 3.8 13.3 6.2 13.8 8.3Z"
+                    fill="url(#reelPremiumGiftGold)"
+                    stroke="#FEF9C3"
+                    strokeWidth="0.55"
+                    strokeLinejoin="round"
+                  />
+                  {/* Right bow loop */}
+                  <path
+                    d="M14.4 8.3C16.6 8.3 19.8 7.2 19.8 5C19.8 3.6 18.5 2.9 17.2 3.3C15.7 3.8 14.7 6.2 14.2 8.3Z"
+                    fill="url(#reelPremiumGiftGold)"
+                    stroke="#FEF9C3"
+                    strokeWidth="0.55"
+                    strokeLinejoin="round"
+                  />
+                  {/* Center bow knot */}
+                  <circle cx="14" cy="8.1" r="1.6" fill="#FEF08A" stroke="#CA8A04" strokeWidth="0.6" />
+                  {/* Subtle sparkle dot */}
+                  <circle cx="22.8" cy="5.2" r="1" fill="#FEF08A" />
+                </svg>
+              </button>
+            )}
           </div>
         </header>
 
@@ -1003,7 +1152,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
         )}
 
         {/* ================= 3. FLOATING RIGHT ACTION BAR (Clean Instagram Reels Style) ================= */}
-        <div className="absolute right-3 bottom-18 z-30 flex flex-col items-center gap-5">
+        <div className="absolute right-3 bottom-18 z-[35] flex flex-col items-center gap-4">
           {/* 1. Like Button */}
           <button
             onClick={(e) => {
@@ -1138,12 +1287,50 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               />
             </div>
           </div>
+
+          {/* 7. Small Diamond Gift Button below Rotating Audio Vinyl Disc */}
+          <button
+            type="button"
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (checkGuestRestricted('डायमंड भेजने')) return;
+              playClickSound();
+              setSelectedGiftAmount(null);
+              setDiamondGiftError(null);
+              setDiamondGiftSuccess(null);
+              setShowDiamondGiftModal(true);
+            }}
+            className="flex items-center justify-center w-8 h-8 rounded-full bg-black/35 border border-sky-400/40 hover:border-sky-300/80 transition-transform active:scale-115 hover:scale-110 duration-150 focus:outline-none cursor-pointer shadow-[0_2px_8px_rgba(0,0,0,0.65)]"
+            title="डायमंड भेजें"
+            aria-label="डायमंड भेजें"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+              className="w-[18px] h-[18px] drop-shadow-[0_0_6px_rgba(56,189,248,0.8)] pointer-events-none"
+              aria-hidden="true"
+            >
+              <polygon
+                points="6.5,4 17.5,4 22,9.5 12,21 2,9.5"
+                fill="#38BDF8"
+                stroke="#BAE6FD"
+                strokeWidth="1"
+                strokeLinejoin="round"
+              />
+              <polygon points="6.5,4 17.5,4 15,9.5 9,9.5" fill="#E0F2FE" opacity="0.9" />
+              <polygon points="9,9.5 15,9.5 12,21" fill="#0EA5E9" />
+              <polygon points="15,9.5 22,9.5 12,21" fill="#0369A1" opacity="0.9" />
+            </svg>
+          </button>
         </div>
 
         {/* ================= 4. BOTTOM-LEFT OVERLAY (CREATOR INFO, CAPTION, AUDIO) ================= */}
-        <div className="relative z-30 px-4 pb-5 pr-16">
+        <div className="relative z-30 px-4 pb-5 pr-16 pointer-events-none">
           {/* Creator Profile Row */}
-          <div className="flex items-center gap-2.5 mb-2">
+          <div className="flex items-center gap-2.5 mb-2 pointer-events-auto">
             <div className="relative w-9 h-9 rounded-full ring-2 ring-[#00FF88] overflow-hidden shrink-0">
               <img
                 src={currentReel.userAvatar}
@@ -1984,8 +2171,16 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               <textarea
                 value={captionDraft}
                 onChange={(e) => {
-                  setCaptionDraft(e.target.value);
-                  if (captionEditError) setCaptionEditError(null);
+                  const result = enforceHashtagLimit(e.target.value);
+                  setCaptionDraft(result.text);
+                  if (result.exceeded) {
+                    setCaptionEditError(HASHTAG_LIMIT_ERROR_MESSAGE);
+                  } else if (
+                    captionEditError &&
+                    (result.count < MAX_HASHTAGS || captionEditError !== HASHTAG_LIMIT_ERROR_MESSAGE)
+                  ) {
+                    setCaptionEditError(null);
+                  }
                 }}
                 rows={4}
                 maxLength={500}
@@ -2023,6 +2218,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                     const trimmed = captionDraft.trim();
                     if (!trimmed) {
                       setCaptionEditError(t.reelViewer.editCaptionModal.emptyError);
+                      return;
+                    }
+                    if (countHashtags(trimmed) > MAX_HASHTAGS) {
+                      setCaptionEditError(HASHTAG_LIMIT_ERROR_MESSAGE);
                       return;
                     }
                     if (!onEditReelCaption) return;
@@ -2109,6 +2308,172 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                   {isDeletingReel ? t.reelViewer.deleteReelModal.deletingBtn : t.reelViewer.deleteReelModal.confirmBtn}
                 </button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= 6.5 TEST DIAMOND GIFT MODAL ================= */}
+        {showDiamondGiftModal && (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!isSendingDiamonds) {
+                setShowDiamondGiftModal(false);
+              }
+            }}
+            onTouchStart={(e) => e.stopPropagation()}
+            onTouchEnd={(e) => e.stopPropagation()}
+            className="absolute inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 animate-fadeIn"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm bg-[#14181B] border border-zinc-800 rounded-2xl p-4 shadow-2xl space-y-3.5"
+            >
+              {/* Header */}
+              <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-base leading-none" aria-hidden="true">💎</span>
+                  <div className="min-w-0">
+                    <h3 className="font-bold text-white text-sm truncate">
+                      @{currentReel.user} को Diamond भेजें
+                    </h3>
+                    <p className="text-[11px] text-zinc-400">
+                      केवल टेस्ट सिस्टम · कोई असली लेन-देन नहीं
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSendingDiamonds}
+                  onClick={() => {
+                    playClickSound();
+                    setShowDiamondGiftModal(false);
+                  }}
+                  className="p-1.5 rounded-full bg-zinc-800/80 text-zinc-300 hover:text-white transition-colors disabled:opacity-50"
+                  aria-label="बंद करें"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              {/* Current Sender Balance */}
+              <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-zinc-900/90 border border-zinc-800 text-xs">
+                <span className="text-zinc-300 font-medium">आपका मौजूदा बैलेंस</span>
+                <span className="font-bold text-sky-300">💎 {currentUserDiamonds} Diamond</span>
+              </div>
+
+              {/* 1 to 7 Diamond Options */}
+              <div className="grid grid-cols-2 gap-2">
+                {[1, 2, 3, 4, 5, 6, 7].map((amount) => {
+                  const isSelected = selectedGiftAmount === amount;
+                  const hasEnough = currentUserDiamonds >= amount;
+                  return (
+                    <button
+                      key={amount}
+                      type="button"
+                      disabled={isSendingDiamonds}
+                      onClick={() => {
+                        playClickSound();
+                        setSelectedGiftAmount(amount);
+                        setDiamondGiftError(null);
+                        setDiamondGiftSuccess(null);
+                      }}
+                      className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-between transition-all active:scale-95 ${
+                        isSelected
+                          ? 'bg-sky-500/20 border-sky-400 text-white shadow-[0_0_12px_rgba(56,189,248,0.25)]'
+                          : 'bg-zinc-900/70 border-zinc-800 text-zinc-200 hover:border-zinc-700'
+                      } ${!hasEnough ? 'opacity-75' : ''}`}
+                    >
+                      <span>💎 {amount} Diamond</span>
+                      {isSelected && (
+                        <span className="w-2 h-2 rounded-full bg-sky-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Self-reel or Insufficient Balance Warning */}
+              {isOwnReel && (
+                <div className="p-2.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-xs text-amber-200">
+                  आप अपनी खुद की Reel को Diamond नहीं भेज सकते।
+                </div>
+              )}
+
+              {!isOwnReel && selectedGiftAmount !== null && currentUserDiamonds < selectedGiftAmount && (
+                <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200">
+                  आपका बैलेंस कम है। {selectedGiftAmount} Diamond भेजने के लिए आपके पास कम से कम {selectedGiftAmount} Diamond होने चाहिए।
+                </div>
+              )}
+
+              {diamondGiftError && (
+                <div className="p-2.5 rounded-xl bg-rose-950/70 border border-rose-500/40 text-xs text-rose-200">
+                  {diamondGiftError}
+                </div>
+              )}
+
+              {diamondGiftSuccess && (
+                <div className="p-2.5 rounded-xl bg-emerald-950/70 border border-emerald-500/50 text-xs text-emerald-200 font-medium">
+                  {diamondGiftSuccess}
+                </div>
+              )}
+
+              {/* Send Button — Visible only after selecting an option (1 to 7) */}
+              {selectedGiftAmount !== null && (
+                <button
+                  type="button"
+                  disabled={
+                    isSendingDiamonds ||
+                    isOwnReel ||
+                    currentUserDiamonds < selectedGiftAmount ||
+                    !onSendDiamondsToCreator
+                  }
+                  onClick={async () => {
+                    if (
+                      selectedGiftAmount === null ||
+                      isOwnReel ||
+                      currentUserDiamonds < selectedGiftAmount ||
+                      !onSendDiamondsToCreator
+                    ) {
+                      return;
+                    }
+                    playClickSound();
+                    setIsSendingDiamonds(true);
+                    setDiamondGiftError(null);
+                    setDiamondGiftSuccess(null);
+                    try {
+                      const res = await onSendDiamondsToCreator(currentReel, selectedGiftAmount);
+                      if (res.success) {
+                        const sent = selectedGiftAmount;
+                        setDiamondGiftSuccess(
+                          `@${currentReel.user} को 💎 ${sent} Diamond भेज दिए गए!`
+                        );
+                        setSelectedGiftAmount(null);
+                      } else {
+                        setDiamondGiftError(
+                          res.error || 'डायमंड भेजने में समस्या आई। कृपया फिर से प्रयास करें।'
+                        );
+                      }
+                    } catch {
+                      setDiamondGiftError('डायमंड भेजने में समस्या आई। कृपया फिर से प्रयास करें।');
+                    } finally {
+                      setIsSendingDiamonds(false);
+                    }
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl text-xs font-bold bg-gradient-to-r from-sky-400 to-blue-500 hover:from-sky-300 hover:to-blue-400 text-slate-950 shadow-lg active:scale-95 transition-all disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-2"
+                >
+                  {isSendingDiamonds ? (
+                    <>
+                      <Loader2 size={14} className="animate-spin" />
+                      <span>भेजा जा रहा है...</span>
+                    </>
+                  ) : (
+                    <span>
+                      @{currentReel.user} को 💎 {selectedGiftAmount} Diamond भेजें
+                    </span>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         )}

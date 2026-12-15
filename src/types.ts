@@ -102,6 +102,7 @@ export interface UserProfile {
   totalLikes?: number;
   totalViews?: number;
   diamonds?: number;
+  lastGiftSpinAt?: number;
   isGuest?: boolean;
   accountStatus?: 'active' | 'deactivated' | 'pending_deletion';
   deactivatedAt?: number | null;
@@ -256,4 +257,4 @@ export interface FollowRequestItem {
 
 export type ActiveTab = 'Home' | 'Search' | 'Create' | 'Reels' | 'Profile';
 export type FeedType = 'ForYou' | 'Following';
-export type CreateMode = 'Post' | 'Story' | 'Reel' | 'Live';
+export type CreateMode = 'Post' | 'Reel' | 'Live';

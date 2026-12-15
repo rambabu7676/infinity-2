@@ -128,6 +128,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     | 'about-app'
     | null
   >(initialSubModal);
+  const [returnToGuide, setReturnToGuide] = useState(false);
   const [unblockingUsername, setUnblockingUsername] = useState<string | null>(null);
   const [busyRequestUid, setBusyRequestUid] = useState<string | null>(null);
   const [accountClosureStep, setAccountClosureStep] = useState<
@@ -177,6 +178,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
     if (!isOpen) {
       setActiveSubModal(null);
+      setReturnToGuide(false);
       setClaimFeedback(null);
       setAdminMessage(null);
     }
@@ -441,48 +443,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           >
             <Shield size={18} className="text-zinc-400" />
             <span className="text-sm text-zinc-200">{t.settings.privacyPolicy}</span>
-          </div>
-
-          {/* Daily Limits */}
-          <div
-            onClick={() => {
-              playClickSound();
-              setActiveSubModal('daily-limits');
-            }}
-            className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
-          >
-            <BarChart3 size={18} className="text-zinc-400" />
-            <div className="flex-1">
-              <span className="text-sm text-zinc-200">{t.settings.dailyLimits}</span>
-              <p className="text-[11px] text-zinc-500">{t.settings.dailyLimitsSub}</p>
-            </div>
-          </div>
-
-          {/* Test Diamonds Rules */}
-          <div
-            onClick={() => {
-              playClickSound();
-              setActiveSubModal('diamonds-rules');
-            }}
-            className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
-          >
-            <Gem size={18} className="text-[#FFD700]" />
-            <span className="text-sm text-zinc-200">{t.settings.diamondsRules}</span>
-          </div>
-
-          {/* Creator Monetization & Anti-Fraud Shield */}
-          <div
-            onClick={() => {
-              playClickSound();
-              setActiveSubModal('creator-monetization');
-            }}
-            className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
-          >
-            <Coins size={18} className="text-[#00FF88]" />
-            <div className="flex-1">
-              <span className="text-sm font-semibold text-zinc-100">{t.settings.creatorMonetization}</span>
-              <p className="text-[11px] text-zinc-400">{t.settings.creatorMonetizationSub}</p>
-            </div>
           </div>
 
           {/* Royal Golden Look Switch (Hidden for Guest Users) */}
@@ -1659,7 +1619,55 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   )}
                 </div>
 
-                {/* 5. ADMIN CONTROLS (Strict Email Restriction: sonalisonalsingh7@gmail.com) */}
+                {/* 5. GUIDE SECTIONS: Daily Limits, Test Diamonds & Creator Monetization */}
+                <div className="p-2 rounded-2xl bg-zinc-900/90 border border-zinc-800 space-y-1">
+                  {/* Daily Limits */}
+                  <div
+                    onClick={() => {
+                      playClickSound();
+                      setReturnToGuide(true);
+                      setActiveSubModal('daily-limits');
+                    }}
+                    className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+                  >
+                    <BarChart3 size={18} className="text-zinc-400 shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <span className="text-sm text-zinc-200">{t.settings.dailyLimits}</span>
+                      <p className="text-[11px] text-zinc-500">{t.settings.dailyLimitsSub}</p>
+                    </div>
+                  </div>
+
+                  {/* Test Diamonds Rules */}
+                  <div
+                    onClick={() => {
+                      playClickSound();
+                      setReturnToGuide(true);
+                      setActiveSubModal('diamonds-rules');
+                    }}
+                    className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+                  >
+                    <Gem size={18} className="text-[#FFD700] shrink-0" />
+                    <span className="text-sm text-zinc-200">{t.settings.diamondsRules}</span>
+                  </div>
+
+                  {/* Creator Monetization & Anti-Fraud Shield */}
+                  <div
+                    onClick={() => {
+                      playClickSound();
+                      setReturnToGuide(true);
+                      setActiveSubModal('creator-monetization');
+                    }}
+                    className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+                  >
+                    <Coins size={18} className="text-[#00FF88] shrink-0" />
+                    <div className="flex-1 min-w-0">
+                      <span className="text-sm font-semibold text-zinc-100">{t.settings.creatorMonetization}</span>
+                      <p className="text-[11px] text-zinc-400">{t.settings.creatorMonetizationSub}</p>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 6. ADMIN CONTROLS (Strict Email Restriction: sonalisonalsingh7@gmail.com) */}
                 {isAdmin && (
                   <form
                     onSubmit={handleSaveAdminConfig}
@@ -1822,7 +1830,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {activeSubModal === 'about-app' && t.settings.subModalTitles.aboutApp}
               </h4>
               <button
-                onClick={() => setActiveSubModal(null)}
+                onClick={() => {
+                  if (returnToGuide) {
+                    setReturnToGuide(false);
+                    setActiveSubModal('badges-rewards');
+                  } else {
+                    setActiveSubModal(null);
+                  }
+                }}
                 className="p-1 text-zinc-400 hover:text-white"
               >
                 <X size={16} />
@@ -2189,7 +2204,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             <button
-              onClick={() => setActiveSubModal(null)}
+              onClick={() => {
+                if (returnToGuide) {
+                  setReturnToGuide(false);
+                  setActiveSubModal('badges-rewards');
+                } else {
+                  setActiveSubModal(null);
+                }
+              }}
               className="w-full py-2 bg-[#00FF88] text-black text-xs font-bold rounded-lg mt-3"
             >
               {t.common.understood}

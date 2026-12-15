@@ -887,7 +887,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         vipRule: '"7 सफल रेफ़रल पर प्रीमियम बैज"',
         vipDesc:
           '7 सफल रेफ़रल पूरे कर 31 दिनों के लिए प्रीमियम बैज (गोल्डन क्राउन + ब्लू बैज लाभ) क्लेम करें।',
-        openRewardsBtn: 'बैज और रिवार्ड्स में क्लेम करें →',
+        openRewardsBtn: 'Infinity Guide में क्लेम करें →',
         closeBtn: 'बंद करें',
       },
       vipStatusModal: {
@@ -906,7 +906,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       infinityUser: 'Infinity यूज़र',
       switchAuth: 'खाता बदलें',
       logIn: 'लॉगिन',
-      badgesRewards: 'बैज और रिवार्ड्स',
+      badgesRewards: 'Infinity Guide',
       badgesRewardsSub: 'ब्लू बैज (3 रेफ़रल) और प्रीमियम बैज (7 रेफ़रल)',
       accountPrivacy: 'प्राइवेट अकाउंट',
       privacyPolicy: '🛡️ प्राइवेसी नियम और शर्तें',
@@ -938,7 +938,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         cloudinarySettings: '☁️ मीडिया क्लाउड स्टोरेज',
         creatorMonetization: '💰 क्रिएटर कमाई',
         supportFeedback: '💬 मदद और सुझाव भेजें',
-        badgesRewards: '🏆 बैज और रिवार्ड्स',
+        badgesRewards: '🏆 Infinity Guide',
         aboutApp: 'ऐप के बारे में',
       },
       badgesRewardsModal: {
@@ -1209,7 +1209,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       subtitle: 'टेस्ट डायमंड — आज़माएँ और सीखें',
       balanceLabel: 'टेस्ट डायमंड:',
       spinningBtn: 'टेस्ट डायमंड चल रहा है...',
-      actionBtn: 'टेस्ट डायमंड चलाएँ',
+      actionBtn: 'स्पिन करें',
       wonTitle: 'टेस्ट डायमंड! 🎉',
       wonMessage: (amount) => `बधाई हो! आपने 💎 ${amount} टेस्ट डायमंड जीते!`,
       explanationNote: '💎 असली डायमंड जल्द ही आने वाले हैं! तब तक टेस्ट डायमंड इस्तेमाल करके देखिए और सीखिए।',
@@ -1543,7 +1543,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         vipRule: '"Premium Badge at 7 successful referrals"',
         vipDesc:
           'Reach 7 successful referrals to claim the Premium Badge (Royal Crown + Blue Badge benefits) for 31 days.',
-        openRewardsBtn: 'Open Badges & Rewards to Claim →',
+        openRewardsBtn: 'Open Infinity Guide to Claim →',
         closeBtn: 'Close',
       },
       vipStatusModal: {
@@ -1562,7 +1562,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       infinityUser: 'Infinity User',
       switchAuth: 'Switch / Auth',
       logIn: 'Log In',
-      badgesRewards: 'Badges & Rewards',
+      badgesRewards: 'Infinity Guide',
       badgesRewardsSub: 'Blue Badge (3 referrals) & Premium (7 referrals)',
       accountPrivacy: 'Private Account',
       privacyPolicy: '🛡️ Privacy Policy & Terms',
@@ -1594,7 +1594,7 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
         cloudinarySettings: '☁️ Cloudinary Media Cloud',
         creatorMonetization: '💰 Creator Monetization',
         supportFeedback: '💬 Send Feedback & Report',
-        badgesRewards: '🏆 Badges & Rewards',
+        badgesRewards: '🏆 Infinity Guide',
         aboutApp: 'About App',
       },
       badgesRewardsModal: {

@@ -62,12 +62,17 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    if (customMediaUrl && customMediaUrl.startsWith('blob:')) {
+      URL.revokeObjectURL(customMediaUrl);
+    }
+
     setMediaFile(file);
     const isVideo = file.type.startsWith('video/');
     setMediaType(isVideo ? 'video' : 'image');
 
     const objUrl = URL.createObjectURL(file);
     setCustomMediaUrl(objUrl);
+    e.target.value = '';
   };
 
   const handlePostStory = async () => {
@@ -91,11 +96,17 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
       }
 
       const now = Date.now();
+      const videoDurationSec =
+        mediaType === 'video' &&
+        typeof cloudinaryData?.duration === 'number' &&
+        cloudinaryData.duration > 0
+          ? Math.min(30, Math.max(5, Math.round(cloudinaryData.duration)))
+          : 5;
       const newSlide: StorySlide = {
         id: `slide-${now}`,
         mediaUrl: finalMediaUrl,
         mediaType: mediaType,
-        duration: 5,
+        duration: videoDurationSec,
         caption: [caption, activeSticker].filter(Boolean).join(' ') || undefined,
         soundTitle: selectedSound ? selectedSound.title : undefined,
         createdAt: 'Just now',
@@ -335,15 +346,6 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
             )}
           </button>
         </div>
-
-        {/* Hidden File Input */}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept="image/*,video/*"
-          onChange={handleFileChange}
-          className="hidden"
-        />
 
         {/* Music selector modal overlay */}
         {showSoundSelector && (

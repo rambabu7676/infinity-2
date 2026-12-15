@@ -85,6 +85,7 @@ interface ProfileViewProps {
   onRemoveFollower?: (follower: FollowListUser) => Promise<void> | void;
   myStorySlides?: StorySlide[];
   onOpenStoryCreate?: () => void;
+  onOpenStoryGalleryUpload?: () => void;
   serverTimeOffsetMs?: number;
   rewardsConfig?: RewardsOfferConfig;
   onOpenBadgesRewards?: () => void;
@@ -111,6 +112,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   onRemoveFollower,
   myStorySlides = [],
   onOpenStoryCreate,
+  onOpenStoryGalleryUpload,
   serverTimeOffsetMs = 0,
   rewardsConfig = DEFAULT_REWARDS_CONFIG,
   onOpenBadgesRewards,
@@ -737,20 +739,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           background: `radial-gradient(circle at top left, ${activeThemeHex}30, transparent 65%), #000`,
         }}
       >
-        {/* Large Avatar with Theme Color Ring or Royal Gold Ring */}
-        <div
-          onClick={() => {
-            playClickSound();
-            if (isGuestProfile) {
-              setEditGuestAlert(t.common.pleaseLogin);
-              setTimeout(() => setEditGuestAlert(null), 3500);
-              return;
-            }
-            avatarFileInputRef.current?.click();
-          }}
-          className="relative shrink-0 cursor-pointer group"
-          title={t.profile.changePhotoTitle}
-        >
+        {/* Large Avatar with Theme Color Ring or Royal Gold Ring (view-only; photo change is inside Edit Profile) */}
+        <div className="relative shrink-0">
           <div
             className="w-20 h-20 rounded-full p-[2.5px] relative overflow-hidden shadow-md"
             style={{
@@ -764,7 +754,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               <img
                 src={userProfile.avatarUrl}
                 alt={userProfile.name || userProfile.username}
-                className="w-full h-full rounded-full object-cover border-2 border-black group-hover:scale-105 transition-transform"
+                className="w-full h-full rounded-full object-cover border-2 border-black"
               />
             ) : (
               <div className="w-full h-full rounded-full bg-zinc-900 border-2 border-black flex items-center justify-center">
@@ -778,11 +768,21 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               </div>
             )}
           </div>
-          {/* Blue '+' Button (only for logged-in users) */}
+          {/* Blue '+' Button (only for logged-in users) — opens Story Gallery Upload directly without altering Profile Photo */}
           {!isGuestProfile && (
-            <div className="absolute bottom-0 right-0 w-5 h-5 bg-[#0095F6] text-white rounded-full flex items-center justify-center border-2 border-black font-bold shadow-md group-hover:bg-[#0070d6] group-active:scale-90 transition-all">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                playClickSound();
+                (onOpenStoryGalleryUpload || onOpenStoryCreate)?.();
+              }}
+              aria-label={t.home.addStoryTitle}
+              title={t.home.addStoryTitle}
+              className="absolute bottom-0 right-0 w-5 h-5 bg-[#0095F6] text-white rounded-full flex items-center justify-center border-2 border-black font-bold shadow-md hover:bg-[#0070d6] active:scale-90 transition-all cursor-pointer"
+            >
               <Plus size={13} strokeWidth={3} />
-            </div>
+            </button>
           )}
         </div>
 

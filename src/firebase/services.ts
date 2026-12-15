@@ -15,11 +15,13 @@ import {
   writeBatch,
   startAfter,
   getCountFromServer,
+  runTransaction,
   QueryDocumentSnapshot,
   DocumentData,
 } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { db, auth } from './config';
+import { enforceHashtagLimit } from '../utils/hashtags';
 import {
   ReelItem,
   ReelComment,
@@ -106,6 +108,7 @@ export async function saveReelToFirebase(
     const reelRef = doc(db, 'reels', reel.id);
     const dataToSave = {
       ...reel,
+      title: enforceHashtagLimit(reel.title || '').text,
       timestamp: reel.timestamp || Date.now(),
       createdAt: reel.createdAt || 'Just now',
       cloudinary: cloudinaryMeta || null,
@@ -125,7 +128,7 @@ export async function updateReelCaptionInFirebase(
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     throw new Error('offline');
   }
-  const cleanCaption = newCaption.trim().slice(0, 500);
+  const cleanCaption = enforceHashtagLimit(newCaption.trim().slice(0, 500)).text;
   if (!reelId || !cleanCaption) {
     throw new Error('invalid_caption');
   }
@@ -597,6 +600,7 @@ export async function savePostToFirebase(
       postRef,
       {
         ...post,
+        caption: enforceHashtagLimit(post.caption || '').text,
         timestamp: post.timestamp || Date.now(),
         cloudinary: cloudinaryMeta || null,
         updatedAt: Date.now(),
@@ -808,38 +812,203 @@ export async function saveUserProfileToFirebase(profile: UserProfile): Promise<v
   }
 }
 
+export const REEL_GIFT_COOLDOWN_MS = 3 * 60 * 60 * 1000;
+
 export async function saveUserDiamondsToFirebase(
   profile: UserProfile,
-  diamonds: number
+  diamonds: number,
+  lastGiftSpinAt?: number
 ): Promise<void> {
   const uid = profile.uid;
   if (!uid || profile.isGuest || uid === 'guest_user') return;
   const safeDiamonds = Math.max(0, Math.floor(diamonds));
   const safeUsername = (profile.username || '').trim() || uid;
   const now = Date.now();
+  const payload: Record<string, unknown> = {
+    username: safeUsername,
+    diamonds: safeDiamonds,
+    updatedAt: now,
+  };
+  if (typeof lastGiftSpinAt === 'number' && Number.isFinite(lastGiftSpinAt) && lastGiftSpinAt > 0) {
+    payload.lastGiftSpinAt = Math.floor(lastGiftSpinAt);
+  }
   try {
-    await setDoc(
-      doc(db, 'users', uid),
-      {
-        username: safeUsername,
-        diamonds: safeDiamonds,
-        updatedAt: now,
-      },
-      { merge: true }
-    );
+    await setDoc(doc(db, 'users', uid), payload, { merge: true });
     if (profile.username && profile.username !== uid) {
-      await setDoc(
-        doc(db, 'users', profile.username),
-        {
-          username: safeUsername,
-          diamonds: safeDiamonds,
-          updatedAt: now,
-        },
-        { merge: true }
-      );
+      await setDoc(doc(db, 'users', profile.username), payload, { merge: true });
     }
   } catch (err) {
     console.warn('Failed to save user diamonds to Firebase:', err);
+  }
+}
+
+export interface SendTestDiamondsResult {
+  success: boolean;
+  error?: 'guest' | 'invalid_amount' | 'self_gift' | 'insufficient_diamonds' | 'failed';
+  nextDiamonds?: number;
+  creatorDiamonds?: number;
+}
+
+export async function sendTestDiamondsToCreatorInFirebase(
+  senderProfile: UserProfile,
+  recipientInfo: { uid?: string; username: string },
+  amount: number
+): Promise<SendTestDiamondsResult> {
+  const senderUid = (senderProfile.uid || '').trim();
+  if (!senderUid || senderProfile.isGuest || senderUid === 'guest_user') {
+    return { success: false, error: 'guest' };
+  }
+
+  const safeAmount = Math.floor(amount);
+  if (!Number.isFinite(safeAmount) || safeAmount < 1 || safeAmount > 7) {
+    return { success: false, error: 'invalid_amount' };
+  }
+
+  const cleanSenderUsername = (senderProfile.username || '').trim();
+  const cleanRecipientUsername = (recipientInfo.username || '').trim();
+  let resolvedCreatorUid =
+    recipientInfo.uid && recipientInfo.uid !== 'guest_user' ? recipientInfo.uid.trim() : '';
+
+  if (!resolvedCreatorUid && cleanRecipientUsername) {
+    resolvedCreatorUid = (await resolveRecipientUidByUsername(cleanRecipientUsername)) || '';
+  }
+
+  if (
+    (resolvedCreatorUid && resolvedCreatorUid === senderUid) ||
+    (cleanRecipientUsername &&
+      cleanSenderUsername &&
+      cleanRecipientUsername.toLowerCase() === cleanSenderUsername.toLowerCase())
+  ) {
+    return { success: false, error: 'self_gift' };
+  }
+
+  const senderRef = doc(db, 'users', senderUid);
+  const senderMirrorRef =
+    cleanSenderUsername && cleanSenderUsername !== senderUid
+      ? doc(db, 'users', cleanSenderUsername)
+      : null;
+
+  const creatorRef = resolvedCreatorUid ? doc(db, 'users', resolvedCreatorUid) : null;
+  const creatorMirrorRef =
+    resolvedCreatorUid && cleanRecipientUsername && cleanRecipientUsername !== resolvedCreatorUid
+      ? doc(db, 'users', cleanRecipientUsername)
+      : null;
+
+  try {
+    const result = await runTransaction(db, async (tx) => {
+      // All reads MUST happen before any writes in Firestore transactions
+      const senderSnap = await tx.get(senderRef);
+      const senderMirrorSnap = senderMirrorRef ? await tx.get(senderMirrorRef) : null;
+      const creatorSnap = creatorRef ? await tx.get(creatorRef) : null;
+      const creatorMirrorSnap = creatorMirrorRef ? await tx.get(creatorMirrorRef) : null;
+
+      const senderData = senderSnap.exists() ? (senderSnap.data() as Partial<UserProfile>) : null;
+      const currentSenderDiamonds =
+        typeof senderData?.diamonds === 'number'
+          ? Math.max(0, Math.floor(senderData.diamonds))
+          : Math.max(0, Math.floor(senderProfile.diamonds ?? 0));
+
+      if (currentSenderDiamonds < safeAmount) {
+        throw new Error('INSUFFICIENT_DIAMONDS');
+      }
+
+      const nextSenderDiamonds = currentSenderDiamonds - safeAmount;
+      const now = Date.now();
+      const safeSenderUsername =
+        (typeof senderData?.username === 'string' && senderData.username.trim()) ||
+        cleanSenderUsername ||
+        senderUid;
+
+      let nextCreatorDiamonds: number | undefined;
+      const primaryCreatorExists = Boolean(creatorRef && creatorSnap && creatorSnap.exists());
+      const mirrorCreatorExists = Boolean(
+        creatorMirrorRef && creatorMirrorSnap && creatorMirrorSnap.exists()
+      );
+
+      if (primaryCreatorExists || mirrorCreatorExists) {
+        const activeCreatorSnap = primaryCreatorExists ? creatorSnap! : creatorMirrorSnap!;
+        const creatorData = activeCreatorSnap.data() as Partial<UserProfile>;
+        const currentCreatorDiamonds =
+          typeof creatorData?.diamonds === 'number'
+            ? Math.max(0, Math.floor(creatorData.diamonds))
+            : 0;
+        nextCreatorDiamonds = currentCreatorDiamonds + safeAmount;
+        const safeCreatorUsername =
+          (typeof creatorData?.username === 'string' && creatorData.username.trim()) ||
+          cleanRecipientUsername ||
+          resolvedCreatorUid;
+
+        if (creatorRef && primaryCreatorExists) {
+          tx.set(
+            creatorRef,
+            {
+              username: safeCreatorUsername,
+              diamonds: nextCreatorDiamonds,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+
+        if (creatorMirrorRef && mirrorCreatorExists) {
+          tx.set(
+            creatorMirrorRef,
+            {
+              username: safeCreatorUsername,
+              diamonds: nextCreatorDiamonds,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        }
+      }
+
+      if (senderSnap.exists()) {
+        tx.set(
+          senderRef,
+          {
+            username: safeSenderUsername,
+            diamonds: nextSenderDiamonds,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+
+      if (senderMirrorRef && senderMirrorSnap && senderMirrorSnap.exists()) {
+        tx.set(
+          senderMirrorRef,
+          {
+            username: safeSenderUsername,
+            diamonds: nextSenderDiamonds,
+            updatedAt: now,
+          },
+          { merge: true }
+        );
+      }
+
+      return {
+        nextSenderDiamonds,
+        nextCreatorDiamonds,
+        senderDocExisted: senderSnap.exists(),
+      };
+    });
+
+    if (!result.senderDocExisted) {
+      await saveUserDiamondsToFirebase(senderProfile, result.nextSenderDiamonds);
+    }
+
+    return {
+      success: true,
+      nextDiamonds: result.nextSenderDiamonds,
+      creatorDiamonds: result.nextCreatorDiamonds,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.message === 'INSUFFICIENT_DIAMONDS') {
+      return { success: false, error: 'insufficient_diamonds' };
+    }
+    console.warn('Failed to send test diamonds to creator:', err);
+    return { success: false, error: 'failed' };
   }
 }
 
@@ -1082,7 +1251,7 @@ export async function updateUserProfileDetailsInFirebase(
   currentProfile: UserProfile,
   updates: { name: string; username: string; bio: string; profileColor?: 'green' | 'pink' }
 ): Promise<{ success: boolean; profile?: UserProfile; error?: string }> {
-  const uid = currentProfile.uid;
+  const uid = auth.currentUser?.uid || currentProfile.uid;
   if (currentProfile.isGuest || !uid || uid === 'guest_user') {
     return { success: false, error: 'लॉगिन करें' };
   }
@@ -1108,7 +1277,7 @@ export async function updateUserProfileDetailsInFirebase(
   }
 
   try {
-    // Check uniqueness if username changed (or not yet claimed)
+    // Check uniqueness if username changed
     if (cleanUsername !== currentProfile.username) {
       const usernameClaimRef = doc(db, 'usernames', cleanUsername);
       const claimSnap = await getDoc(usernameClaimRef);
@@ -1144,41 +1313,93 @@ export async function updateUserProfileDetailsInFirebase(
     }
 
     const now = Date.now();
+    const safeProfileColor: 'green' | 'pink' =
+      updates.profileColor || currentProfile.profileColor || 'green';
     const updatedProfile: UserProfile = {
       ...currentProfile,
+      uid,
       name: cleanName,
       username: cleanUsername,
       bio: cleanBio,
-      profileColor: updates.profileColor || currentProfile.profileColor || 'green',
+      profileColor: safeProfileColor,
     };
 
-    // Save primary profile document by uid
-    await setDoc(
-      doc(db, 'users', uid),
-      {
-        ...updatedProfile,
-        updatedAt: now,
-      },
-      { merge: true }
+    const cleanedProfile = stripUndefinedFields(
+      updatedProfile as unknown as Record<string, unknown>
     );
+    const safeUpdatePayload: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(cleanedProfile)) {
+      if (!PROTECTED_REWARD_PROFILE_KEYS.has(key)) {
+        safeUpdatePayload[key] = val;
+      }
+    }
+    const safeCreatePayload: Record<string, unknown> = {
+      ...safeUpdatePayload,
+      isBlueTick: false,
+      isPremium: false,
+      successfulReferrals: 0,
+      totalLifetimeReferrals: 0,
+      blueBadgeClaimCount: 0,
+      premiumBadgeClaimCount: 0,
+    };
 
-    // Claim username in usernames/{cleanUsername}
-    await setDoc(doc(db, 'usernames', cleanUsername), {
+    const safeDetailUpdate = {
       uid,
+      name: cleanName,
       username: cleanUsername,
+      bio: cleanBio,
+      profileColor: safeProfileColor,
       updatedAt: now,
-    });
+    };
 
-    // Mirror updated profile under users/{cleanUsername}
-    if (cleanUsername !== uid) {
+    // Save primary profile document by uid without touching protected reward/badge fields
+    const primaryRef = doc(db, 'users', uid);
+    const primarySnap = await getDoc(primaryRef).catch(() => null);
+    if (primarySnap && primarySnap.exists()) {
+      await setDoc(primaryRef, safeDetailUpdate, { merge: true });
+    } else {
       await setDoc(
-        doc(db, 'users', cleanUsername),
-        {
-          ...updatedProfile,
-          updatedAt: now,
-        },
+        primaryRef,
+        { ...safeCreatePayload, createdAt: now, updatedAt: now },
         { merge: true }
       );
+    }
+
+    // Claim username in usernames/{cleanUsername} if available or already owned by uid
+    try {
+      const claimRef = doc(db, 'usernames', cleanUsername);
+      const existingClaim = await getDoc(claimRef).catch(() => null);
+      const existingClaimUid = existingClaim?.exists()
+        ? (existingClaim.data()?.uid as string | undefined)
+        : undefined;
+      if (!existingClaimUid || existingClaimUid === uid) {
+        await setDoc(claimRef, {
+          uid,
+          username: cleanUsername,
+          updatedAt: now,
+        });
+      }
+    } catch (claimErr) {
+      console.warn('Could not sync username claim doc:', claimErr);
+    }
+
+    // Mirror updated profile details under users/{cleanUsername}
+    if (cleanUsername !== uid) {
+      try {
+        const mirrorRef = doc(db, 'users', cleanUsername);
+        const mirrorSnap = await getDoc(mirrorRef).catch(() => null);
+        if (mirrorSnap && mirrorSnap.exists()) {
+          await setDoc(mirrorRef, safeDetailUpdate, { merge: true });
+        } else {
+          await setDoc(
+            mirrorRef,
+            { ...safeCreatePayload, createdAt: now, updatedAt: now },
+            { merge: true }
+          );
+        }
+      } catch (mirrorErr) {
+        console.warn('Could not sync username mirror profile doc:', mirrorErr);
+      }
     }
 
     // Release old username claim and stale mirror doc if username changed
@@ -2800,14 +3021,17 @@ async function persistAccountLifecycleFields(
   }
 
   const now = Date.now();
-  await setDoc(doc(db, 'users', uid), { ...updated, updatedAt: now }, { merge: true });
+  const safeUsername = (profile.username || '').trim() || uid;
+  const safeLifecyclePayload = {
+    uid,
+    username: safeUsername,
+    ...stripUndefinedFields(fields as Record<string, unknown>),
+    updatedAt: now,
+  };
+  await setDoc(doc(db, 'users', uid), safeLifecyclePayload, { merge: true });
 
   if (profile.username && profile.username !== uid) {
-    await setDoc(
-      doc(db, 'users', profile.username),
-      { ...updated, updatedAt: now },
-      { merge: true }
-    );
+    await setDoc(doc(db, 'users', profile.username), safeLifecyclePayload, { merge: true });
   }
 
   return updated;

@@ -34,6 +34,12 @@ import {
   getDailyVideoQuotaExceededMessage,
 } from '../firebase/services';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  MAX_HASHTAGS,
+  HASHTAG_LIMIT_ERROR_MESSAGE,
+  countHashtags,
+  enforceHashtagLimit,
+} from '../utils/hashtags';
 
 const MAX_RECORDING_SECONDS = MAX_REEL_DURATION_SECONDS;
 
@@ -96,6 +102,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
   const [capturedBlob, setCapturedBlob] = useState<Blob | null>(null);
   const [capturedDuration, setCapturedDuration] = useState<number>(0);
   const [newCaption, setNewCaption] = useState('');
+  const [hashtagError, setHashtagError] = useState<string | null>(null);
   const [isCheckingGalleryFile, setIsCheckingGalleryFile] = useState(false);
   const [isPublishing, setIsPublishing] = useState(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
@@ -109,6 +116,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
   const timerRef = useRef<number | null>(null);
   const countdownIntervalRef = useRef<number | null>(null);
   const noticeTimeoutRef = useRef<number | null>(null);
+  const hashtagErrorTimeoutRef = useRef<number | null>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
   const isMountedRef = useRef<boolean>(true);
   const capturedMediaUrlRef = useRef<string | null>(null);
@@ -290,6 +298,10 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
       if (noticeTimeoutRef.current) {
         window.clearTimeout(noticeTimeoutRef.current);
         noticeTimeoutRef.current = null;
+      }
+      if (hashtagErrorTimeoutRef.current) {
+        window.clearTimeout(hashtagErrorTimeoutRef.current);
+        hashtagErrorTimeoutRef.current = null;
       }
       if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
         try {
@@ -646,6 +658,27 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     }
   };
 
+  const triggerHashtagError = useCallback(() => {
+    setHashtagError(HASHTAG_LIMIT_ERROR_MESSAGE);
+    if (hashtagErrorTimeoutRef.current) {
+      window.clearTimeout(hashtagErrorTimeoutRef.current);
+    }
+    hashtagErrorTimeoutRef.current = window.setTimeout(() => {
+      setHashtagError(null);
+      hashtagErrorTimeoutRef.current = null;
+    }, 4000);
+  }, []);
+
+  const handleCaptionChange = (rawValue: string) => {
+    const result = enforceHashtagLimit(rawValue);
+    setNewCaption(result.text);
+    if (result.exceeded) {
+      triggerHashtagError();
+    } else if (hashtagError && result.count < MAX_HASHTAGS) {
+      setHashtagError(null);
+    }
+  };
+
   const handleDiscardCaptured = () => {
     if (isPublishing) return;
     revokeCapturedMediaUrl(capturedMediaUrl);
@@ -653,6 +686,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     setCapturedBlob(null);
     setCapturedDuration(0);
     setPublishError(null);
+    setHashtagError(null);
     setUploadProgress(0);
     setRecordingSeconds(0);
   };
@@ -669,8 +703,15 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
       return;
     }
 
+    if (countHashtags(newCaption) > MAX_HASHTAGS) {
+      triggerHashtagError();
+      setPublishError(HASHTAG_LIMIT_ERROR_MESSAGE);
+      return;
+    }
+
     playClickSound();
     setPublishError(null);
+    setHashtagError(null);
 
     try {
       const uploadBlob =
@@ -756,7 +797,9 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
         likesCount: 1,
         comments: '0',
         shares: '0',
-        title: newCaption.trim() || `${createMode} by @${userProfileUsername} ✨`,
+        title: enforceHashtagLimit(
+          newCaption.trim() || `${createMode} by @${userProfileUsername} ✨`
+        ).text,
         user: userProfileUsername,
         userAvatar:
           'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=150&auto=format&fit=crop&q=80',
@@ -823,8 +866,6 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
     switch (mode) {
       case 'Post':
         return 'पोस्ट';
-      case 'Story':
-        return 'स्टोरी';
       case 'Reel':
         return 'रील';
       case 'Live':
@@ -1115,7 +1156,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
 
         {/* Bottom Mode Selector Bar */}
         <div className="w-full h-11 flex justify-around items-center bg-[#0A0A0D] border-t border-zinc-900 px-2">
-          {(['Post', 'Story', 'Reel', 'Live'] as CreateMode[]).map((mode) => {
+          {(['Reel', 'Post', 'Live'] as CreateMode[]).map((mode) => {
             const isActive = createMode === mode;
             return (
               <button
@@ -1192,7 +1233,7 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
               type="text"
               value={newCaption}
               disabled={isPublishing}
-              onChange={(e) => setNewCaption(e.target.value)}
+              onChange={(e) => handleCaptionChange(e.target.value)}
               placeholder={
                 isHi
                   ? 'कैप्शन लिखें... #Infinity #Trending'
@@ -1200,6 +1241,12 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
               }
               className="w-full px-3 py-2.5 bg-zinc-900 border border-zinc-800 rounded-lg text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88] disabled:opacity-60"
             />
+            {hashtagError && (
+              <p className="text-[11px] font-medium text-red-400 -mt-2 flex items-center gap-1.5">
+                <AlertCircle size={13} className="shrink-0" />
+                <span>{hashtagError}</span>
+              </p>
+            )}
 
             {/* Guest Block Warning inside Preview */}
             {isGuest && (

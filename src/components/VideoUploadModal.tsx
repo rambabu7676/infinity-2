@@ -32,6 +32,12 @@ import {
   getDailyVideoQuotaExceededMessage,
 } from '../firebase/services';
 import { useLanguage } from '../i18n/LanguageContext';
+import {
+  MAX_HASHTAGS,
+  HASHTAG_LIMIT_ERROR_MESSAGE,
+  countHashtags,
+  enforceHashtagLimit,
+} from '../utils/hashtags';
 
 interface VideoUploadModalProps {
   isOpen: boolean;
@@ -76,15 +82,32 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [uploadProgress, setUploadProgress] = useState<number>(0);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hashtagError, setHashtagError] = useState<string | null>(null);
   const [showSoundSelector, setShowSoundSelector] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewVideoRef = useRef<HTMLVideoElement>(null);
+  const hashtagErrorTimeoutRef = useRef<number | null>(null);
+
+  const triggerHashtagError = () => {
+    setHashtagError(HASHTAG_LIMIT_ERROR_MESSAGE);
+    if (hashtagErrorTimeoutRef.current) {
+      window.clearTimeout(hashtagErrorTimeoutRef.current);
+    }
+    hashtagErrorTimeoutRef.current = window.setTimeout(() => {
+      setHashtagError(null);
+      hashtagErrorTimeoutRef.current = null;
+    }, 4000);
+  };
 
   useEffect(() => {
     return () => {
       if (mediaUrl && mediaUrl.startsWith('blob:')) {
         URL.revokeObjectURL(mediaUrl);
+      }
+      if (hashtagErrorTimeoutRef.current) {
+        window.clearTimeout(hashtagErrorTimeoutRef.current);
+        hashtagErrorTimeoutRef.current = null;
       }
     };
   }, [mediaUrl]);
@@ -92,6 +115,7 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setErrorMessage(null);
+      setHashtagError(null);
       setIsUploading(false);
       setUploadProgress(0);
       setIsValidatingMedia(false);
@@ -203,7 +227,7 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
         setMediaType('video');
         setVideoDuration(Number.isFinite(duration) ? duration : 0);
         if (!caption) {
-          setCaption(`${defaultTitle} ✨ #Infinity`);
+          setCaption(enforceHashtagLimit(`${defaultTitle} ✨ #Infinity`).text);
         }
 
         if (Number.isFinite(duration) && duration > 0) {
@@ -251,7 +275,7 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
       setVideoDuration(0);
       setVideoThumbnail(objectUrl);
       if (!caption) {
-        setCaption(`${defaultTitle} ✨ #Infinity`);
+        setCaption(enforceHashtagLimit(`${defaultTitle} ✨ #Infinity`).text);
       }
     }
   };
@@ -275,14 +299,32 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
     setMediaType('video');
     setVideoThumbnail(samplePoster);
     setVideoDuration(12);
-    setCaption(`${sampleTitle} ✨ #Trending`);
+    setCaption(enforceHashtagLimit(`${sampleTitle} ✨ #Trending`).text);
+    setHashtagError(null);
     setMediaFile(new File(['sample'], 'sample_gallery_clip.mp4', { type: 'video/mp4' }));
+  };
+
+  const handleCaptionChange = (rawValue: string) => {
+    const result = enforceHashtagLimit(rawValue);
+    setCaption(result.text);
+    if (result.exceeded) {
+      triggerHashtagError();
+    } else if (hashtagError && result.count < MAX_HASHTAGS) {
+      setHashtagError(null);
+    }
   };
 
   const addHashtag = (tag: string) => {
     playClickSound();
     if (!caption.includes(tag)) {
-      setCaption((prev) => (prev ? `${prev} ${tag}` : tag));
+      const candidate = caption ? `${caption} ${tag}` : tag;
+      const result = enforceHashtagLimit(candidate);
+      if (result.exceeded) {
+        triggerHashtagError();
+        return;
+      }
+      setHashtagError(null);
+      setCaption(result.text);
     }
   };
 
@@ -320,6 +362,12 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
         videoDuration > MAX_REEL_DURATION_SECONDS + 0.2)
     ) {
       setErrorMessage(getVideoTooLargeMessage(isHi));
+      return;
+    }
+
+    if (countHashtags(caption) > MAX_HASHTAGS) {
+      triggerHashtagError();
+      setErrorMessage(HASHTAG_LIMIT_ERROR_MESSAGE);
       return;
     }
 
@@ -392,7 +440,9 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
         likesCount: 0,
         comments: '0',
         shares: '0',
-        title: caption.trim() || `New ${selectedFormat} by @${username}`,
+        title: enforceHashtagLimit(
+          caption.trim() || `New ${selectedFormat} by @${username}`
+        ).text,
         user: username,
         userAvatar: userAvatar,
         isVerified: false,
@@ -773,7 +823,7 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
                         rows={3}
                         value={caption}
                         disabled={isUploading}
-                        onChange={(e) => setCaption(e.target.value)}
+                        onChange={(e) => handleCaptionChange(e.target.value)}
                         placeholder={
                           isHi
                             ? 'कोई बढ़िया कैप्शन लिखें...'
@@ -781,6 +831,12 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
                         }
                         className="w-full px-3 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-[#00FF88] resize-none disabled:opacity-60"
                       />
+                      {hashtagError && (
+                        <p className="mt-1.5 text-[11px] font-medium text-red-400 flex items-center gap-1.5">
+                          <AlertCircle size={13} className="shrink-0" />
+                          <span>{hashtagError}</span>
+                        </p>
+                      )}
                     </div>
 
                     {/* Hashtag chips */}
