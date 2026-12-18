@@ -199,6 +199,7 @@ export interface StoryItem {
   userId: string;
   username: string;
   userAvatar: string;
+  isBlueTick?: boolean;
   isMyStory?: boolean;
   hasUnseen?: boolean;
   timestamp?: number;

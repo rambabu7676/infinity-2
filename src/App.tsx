@@ -1736,6 +1736,7 @@ export default function App() {
     userId: myUid,
     username: userProfile.username || t.home.yourStory,
     userAvatar: userProfile.avatarUrl || '',
+    isBlueTick: getEffectiveBadgeStatus(userProfile, storyNowTick).isBlueActive,
     isMyStory: true,
     hasUnseen: myActiveSlides.length > 0 && myLatestSlideTs > mySeenSlideTs,
     timestamp: myLatestSlideTs,
@@ -1966,6 +1967,7 @@ export default function App() {
       userId: myUid,
       username: userProfile.username || userProfile.name || 'user',
       userAvatar: userProfile.avatarUrl || '',
+      isBlueTick: getEffectiveBadgeStatus(userProfile, now).isBlueActive,
       timestamp: stampedSlide.timestamp,
       slides: [stampedSlide, ...existingSlides],
     };
@@ -3225,6 +3227,8 @@ export default function App() {
           isOpen={storyViewerOpen}
           onClose={() => setStoryViewerOpen(false)}
           currentUserUid={userProfile.uid}
+          currentUsername={userProfile.username}
+          currentUserAvatar={userProfile.avatarUrl}
           onMarkStorySeen={handleMarkStorySeen}
           onDeleteMySlide={handleDeleteMySlide}
         />

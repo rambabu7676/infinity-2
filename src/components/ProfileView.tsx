@@ -39,7 +39,11 @@ import {
 import { FollowListModal } from './FollowListModal';
 import { StoryViewerModal } from './StoryViewerModal';
 import { useLanguage } from '../i18n/LanguageContext';
-import { getActiveThemeColorHex, getEffectiveBadgeStatus } from '../utils/theme';
+import {
+  getActiveThemeColorHex,
+  getEffectiveBadgeStatus,
+  getProfileHeaderGradientTheme,
+} from '../utils/theme';
 import { InfinityLogo } from './InfinityLogo';
 
 // Helper to format numbers cleanly with 'K' and 'M' suffixes
@@ -121,6 +125,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const syncedNowMs = Date.now() + (serverTimeOffsetMs || 0);
   const badgeStatus = getEffectiveBadgeStatus(userProfile, syncedNowMs);
   const activeThemeHex = getActiveThemeColorHex(userProfile, syncedNowMs);
+  const headerGradientTheme = getProfileHeaderGradientTheme(userProfile, syncedNowMs);
   const [activeProfileTab, setActiveProfileTab] = useState<'posts' | 'saved'>('posts');
   const [isEditingProfile, setIsEditingProfile] = useState(false);
   const [editName, setEditName] = useState(userProfile.name);
@@ -482,6 +487,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       userId: userProfile.uid || userProfile.username || 'highlight',
       username: h.title,
       userAvatar: coverAvatar,
+      isBlueTick: !isGuestProfile && badgeStatus.isBlueActive,
       timestamp: h.createdAt || Date.now(),
       slides,
       isMyStory: false,
@@ -732,32 +738,33 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         onChange={handleAvatarFileSelected}
       />
 
-      {/* ---------------- 2. PROFILE HERO (Avatar on Left, Name & Handle on Right) with soft green-black gradient fading down to black ---------------- */}
+      {/* ---------------- 2–4. PROFILE HEADER (Gradient strictly behind Profile Photo, Name, Username, Stats & Bio; top-left glow fading to black) ---------------- */}
       <div
-        className="pt-4 pb-4 px-4 flex items-center gap-4 relative"
-        style={{
-          background: `radial-gradient(circle at top left, ${activeThemeHex}30, transparent 65%), #000`,
-        }}
+        className="profile-header relative overflow-hidden"
+        style={{ background: headerGradientTheme.baseGradient }}
       >
-        {/* Large Avatar with Theme Color Ring or Royal Gold Ring (view-only; photo change is inside Edit Profile) */}
-        <div className="relative shrink-0">
+        {headerGradientTheme.primaryGlow !== 'none' && (
           <div
-            className="w-20 h-20 rounded-full p-[2.5px] relative overflow-hidden shadow-md"
-            style={{
-              background:
-                !isGuestProfile && badgeStatus.isPremiumActive && userProfile.goldenThemeEnabled
-                  ? 'linear-gradient(to top right, #fbbf24, #FFD700, #d97706)'
-                  : activeThemeHex,
-            }}
-          >
+            aria-hidden="true"
+            className="pointer-events-none absolute -top-8 -left-8 w-64 h-48 rounded-full blur-2xl opacity-75"
+            style={{ background: headerGradientTheme.primaryGlow }}
+          />
+        )}
+
+        <div className="relative z-10">
+          {/* ---------------- 2. PROFILE HERO (Avatar on Left, Name & Handle on Right) ---------------- */}
+          <div className="pt-4 pb-4 px-4 flex items-center gap-4 relative">
+        {/* Large Clean Profile Avatar (view-only; photo change is inside Edit Profile) */}
+        <div className="relative shrink-0">
+          <div className="w-20 h-20 rounded-full relative overflow-hidden shadow-lg ring-1 ring-white/10 bg-zinc-900">
             {userProfile.avatarUrl ? (
               <img
                 src={userProfile.avatarUrl}
                 alt={userProfile.name || userProfile.username}
-                className="w-full h-full rounded-full object-cover border-2 border-black"
+                className="w-full h-full rounded-full object-cover"
               />
             ) : (
-              <div className="w-full h-full rounded-full bg-zinc-900 border-2 border-black flex items-center justify-center">
+              <div className="w-full h-full rounded-full bg-zinc-900 flex items-center justify-center">
                 <User size={30} className="text-zinc-500" />
               </div>
             )}
@@ -939,8 +946,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         </div>
       )}
 
-      {/* ---------------- 5. ACTION BUTTONS (Edit Profile | Invite Friends | Share Profile) ---------------- */}
-      <div className="px-4 pb-4 flex gap-2.5">
+        </div>
+      </div>
+
+      {/* ---------------- 5. ACTION BUTTONS (Edit Profile | Share Profile) — pure Black background ---------------- */}
+      <div className="px-4 pb-4 flex gap-2.5 bg-black">
         {/* Edit Profile Button */}
         <button
           onClick={() => {
@@ -2292,6 +2302,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         isOpen={Boolean(activeHighlightStory)}
         onClose={() => setActiveHighlightStory(null)}
         currentUserUid={userProfile.uid}
+        currentUsername={userProfile.username}
+        currentUserAvatar={userProfile.avatarUrl}
       />
     </div>
   );

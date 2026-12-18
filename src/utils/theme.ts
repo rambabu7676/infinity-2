@@ -105,3 +105,65 @@ export function getActiveThemeColorHex(profile?: UserProfile, nowMs: number = Da
   if (profile.profileColor === 'pink') return '#EC4899'; // pink
   return '#00FF88'; // default green
 }
+
+export interface ProfileHeaderGradientTheme {
+  tier: 'gold' | 'blue' | 'pink' | 'guest';
+  baseGradient: string;
+  primaryGlow: string;
+  secondaryGlow: string;
+}
+
+export function getProfileHeaderGradientTheme(
+  profile?: UserProfile | null,
+  nowMs: number = Date.now()
+): ProfileHeaderGradientTheme {
+  const isGuest = Boolean(
+    !profile || profile.isGuest || !profile.uid || profile.uid === 'guest_user'
+  );
+
+  if (isGuest) {
+    return {
+      tier: 'guest',
+      baseGradient:
+        'radial-gradient(ellipse 85% 92% at 0% 0%, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 45%, transparent 90%)',
+      primaryGlow: 'none',
+      secondaryGlow: 'none',
+    };
+  }
+
+  const status = getEffectiveBadgeStatus(profile, nowMs);
+
+  // Priority 1: Premium (or Premium + Blue Tick combined) -> Golden Glow from top-left
+  if (status.isPremiumActive) {
+    return {
+      tier: 'gold',
+      baseGradient:
+        'radial-gradient(ellipse 85% 92% at 0% 0%, rgba(255, 215, 0, 0.30) 0%, rgba(255, 215, 0, 0.14) 40%, rgba(255, 215, 0, 0.04) 68%, transparent 96%)',
+      primaryGlow:
+        'radial-gradient(circle at 0% 0%, rgba(255, 215, 0, 0.28) 0%, rgba(255, 215, 0, 0.08) 45%, transparent 72%)',
+      secondaryGlow: 'none',
+    };
+  }
+
+  // Priority 2: Blue Tick User -> Blue Glow from top-left
+  if (status.isBlueActive) {
+    return {
+      tier: 'blue',
+      baseGradient:
+        'radial-gradient(ellipse 85% 92% at 0% 0%, rgba(0, 149, 246, 0.30) 0%, rgba(0, 149, 246, 0.14) 40%, rgba(0, 149, 246, 0.04) 68%, transparent 96%)',
+      primaryGlow:
+        'radial-gradient(circle at 0% 0%, rgba(0, 149, 246, 0.28) 0%, rgba(0, 149, 246, 0.08) 45%, transparent 72%)',
+      secondaryGlow: 'none',
+    };
+  }
+
+  // Priority 3: Normal User (Google/Mobile Login) -> Pink Glow from top-left
+  return {
+    tier: 'pink',
+    baseGradient:
+      'radial-gradient(ellipse 85% 92% at 0% 0%, rgba(255, 20, 147, 0.30) 0%, rgba(255, 20, 147, 0.14) 40%, rgba(255, 20, 147, 0.04) 68%, transparent 96%)',
+    primaryGlow:
+      'radial-gradient(circle at 0% 0%, rgba(255, 20, 147, 0.28) 0%, rgba(255, 20, 147, 0.08) 45%, transparent 72%)',
+    secondaryGlow: 'none',
+  };
+}

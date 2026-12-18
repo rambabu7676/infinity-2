@@ -373,6 +373,7 @@ export async function saveStoryToFirebase(story: StoryItem): Promise<void> {
       userId: story.userId,
       username: (story.username || 'user').trim().slice(0, 60) || 'user',
       userAvatar: story.userAvatar || '',
+      ...(typeof story.isBlueTick === 'boolean' ? { isBlueTick: story.isBlueTick } : {}),
       slides: activeSlides,
       timestamp: latestTs,
       updatedAt: Date.now(),
@@ -403,6 +404,7 @@ function parseActiveStoriesSnapshot(
       userAvatar:
         raw.userAvatar ||
         `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(raw.username)}`,
+      ...(typeof raw.isBlueTick === 'boolean' ? { isBlueTick: raw.isBlueTick } : {}),
       timestamp: latestTs,
       slides: activeSlides,
     });
