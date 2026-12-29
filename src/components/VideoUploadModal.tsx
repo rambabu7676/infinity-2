@@ -23,6 +23,7 @@ import {
   MAX_VIDEO_SIZE_BYTES,
   getVideoTooLargeMessage,
   formatUploadErrorMessage,
+  isValidCloudinaryMediaUrl,
 } from '../utils/cloudinary';
 import {
   DAILY_MAX_VIDEO_UPLOADS,
@@ -404,8 +405,15 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
       let cloudinaryData = undefined;
       let uploadedVideoBytes = mediaFile?.size || 0;
 
-      // Real Cloudinary Upload with live byte progress
-      if (mediaFile && mediaFile.size > 100) {
+      // Real Cloudinary Upload with live byte progress (local blob/data URLs NEVER allowed)
+      const isLocalPreview = Boolean(
+        mediaUrl && (mediaUrl.startsWith('blob:') || mediaUrl.startsWith('data:'))
+      );
+      if (isLocalPreview && (!mediaFile || mediaFile.size === 0)) {
+        throw new Error('Cloudinary upload service is unavailable');
+      }
+
+      if (mediaFile && mediaFile.size > 0) {
         const cloudResult = await uploadMediaToCloudinary(mediaFile, {
           folder: selectedFormat === 'Reel' ? 'reels' : 'posts',
           resourceType: mediaType,
@@ -425,9 +433,16 @@ export const VideoUploadModal: React.FC<VideoUploadModalProps> = ({
         }
       }
 
+      if (!isValidCloudinaryMediaUrl(finalMediaUrl)) {
+        throw new Error('Cloudinary did not return a valid media URL');
+      }
+      if (finalPosterUrl && (finalPosterUrl.startsWith('blob:') || finalPosterUrl.startsWith('data:'))) {
+        finalPosterUrl = mediaType === 'image' ? finalMediaUrl : '';
+      }
+
       setUploadProgress(100);
 
-      // Record daily video upload quota ONLY for video uploads (never photo posts)
+      // Record daily video upload quota ONLY after verified Cloudinary upload succeeds
       if (mediaType === 'video' && onRecordDailyVideoUpload) {
         await onRecordDailyVideoUpload(uploadedVideoBytes);
       }

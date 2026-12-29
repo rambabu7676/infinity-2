@@ -10,6 +10,8 @@
  * Uses Unsigned Upload Presets for client-side uploads, or server-side /api/cloudinary proxy.
  */
 
+import { auth } from '../firebase/config';
+
 export const MAX_REEL_DURATION_SECONDS = 60;
 export const MAX_VIDEO_SIZE_BYTES = 50 * 1024 * 1024; // 50 MB
 
@@ -34,6 +36,35 @@ export interface CloudinaryUploadResult {
   height: number;
   duration?: number;
   createdAt: string;
+}
+
+/**
+ * Returns true for temporary browser-local or fake/simulated media URLs
+ * that MUST NEVER be persisted to Firebase Firestore.
+ */
+export function isDisallowedLocalMediaUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim().toLowerCase();
+  return (
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.includes('infinity_sim_')
+  );
+}
+
+/**
+ * Strictly verifies that a URL is a real, HTTPS Cloudinary delivery URL.
+ */
+export function isValidCloudinaryMediaUrl(url: string | null | undefined): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (isDisallowedLocalMediaUrl(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'https:' && parsed.hostname === 'res.cloudinary.com';
+  } catch {
+    return false;
+  }
 }
 
 // Read public client-side Cloudinary settings from env (NO API SECRET!)
@@ -133,6 +164,32 @@ interface NetworkConnectionLike {
   removeEventListener?: (type: string, listener: () => void) => void;
 }
 
+interface DeviceCapabilityProfile {
+  isLowEndDevice: boolean;
+  isMidDevice: boolean;
+  prefersReducedData: boolean;
+  deviceMemory?: number;
+  hardwareConcurrency?: number;
+  effectiveViewportWidth: number;
+}
+
+const TIER_RANK: Record<NetworkSpeedTier, number> = {
+  slow: 0,
+  medium: 1,
+  fast: 2,
+};
+
+const RANK_TO_TIER: Record<number, NetworkSpeedTier> = {
+  0: 'slow',
+  1: 'medium',
+  2: 'fast',
+};
+
+// Session-level adaptive downgrade when real playback stalls occur repeatedly
+let sessionTierCeiling: NetworkSpeedTier = 'fast';
+let recentStallTimestamps: number[] = [];
+const tierListeners = new Set<(tier: NetworkSpeedTier) => void>();
+
 function getNavigatorConnection(): NetworkConnectionLike | undefined {
   if (typeof navigator === 'undefined') return undefined;
   const nav = navigator as unknown as {
@@ -143,10 +200,60 @@ function getNavigatorConnection(): NetworkConnectionLike | undefined {
   return nav.connection || nav.mozConnection || nav.webkitConnection;
 }
 
-/**
- * Detects current internet speed tier using Network Information API
- */
-export function getNetworkSpeedTier(): NetworkSpeedTier {
+export function getDeviceCapabilityProfile(): DeviceCapabilityProfile {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return {
+      isLowEndDevice: false,
+      isMidDevice: false,
+      prefersReducedData: false,
+      effectiveViewportWidth: 1080,
+    };
+  }
+
+  const nav = navigator as unknown as {
+    deviceMemory?: number;
+    hardwareConcurrency?: number;
+  };
+  const deviceMemory =
+    typeof nav.deviceMemory === 'number' && nav.deviceMemory > 0 ? nav.deviceMemory : undefined;
+  const hardwareConcurrency =
+    typeof nav.hardwareConcurrency === 'number' && nav.hardwareConcurrency > 0
+      ? nav.hardwareConcurrency
+      : undefined;
+
+  let prefersReducedData = false;
+  try {
+    prefersReducedData =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-data: reduce)').matches;
+  } catch {
+    prefersReducedData = false;
+  }
+
+  const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 2);
+  const rawWidth = Math.round((window.innerWidth || 430) * dpr);
+  const effectiveViewportWidth = Math.max(360, Math.min(rawWidth, 1080));
+
+  const isLowEndDevice =
+    (deviceMemory !== undefined && deviceMemory <= 2) ||
+    (hardwareConcurrency !== undefined && hardwareConcurrency <= 2);
+
+  const isMidDevice =
+    !isLowEndDevice &&
+    ((deviceMemory !== undefined && deviceMemory <= 4) ||
+      (hardwareConcurrency !== undefined && hardwareConcurrency <= 4));
+
+  return {
+    isLowEndDevice,
+    isMidDevice,
+    prefersReducedData,
+    deviceMemory,
+    hardwareConcurrency,
+    effectiveViewportWidth,
+  };
+}
+
+function getRawNetworkTier(): NetworkSpeedTier {
   const conn = getNavigatorConnection();
   if (!conn) return 'fast';
 
@@ -169,57 +276,164 @@ export function getNetworkSpeedTier(): NetworkSpeedTier {
   return 'fast';
 }
 
+function notifyTierListeners(): void {
+  const nextTier = getNetworkSpeedTier();
+  tierListeners.forEach((listener) => {
+    try {
+      listener(nextTier);
+    } catch {
+      // ignore listener errors
+    }
+  });
+}
+
+/**
+ * Detects effective Smart Data Saver tier combining:
+ * 1) Network Information API (saveData, effectiveType, downlink)
+ * 2) prefers-reduced-data media query
+ * 3) Device hardware capability (RAM & CPU cores)
+ * 4) Real playback stall ceiling for the current session
+ */
+export function getNetworkSpeedTier(): NetworkSpeedTier {
+  const device = getDeviceCapabilityProfile();
+  if (device.prefersReducedData) return 'slow';
+
+  let tier = getRawNetworkTier();
+
+  // Never overwhelm low-end devices with 1080p video streams
+  if (device.isLowEndDevice) {
+    tier = tier === 'fast' ? 'medium' : 'slow';
+  } else if (device.isMidDevice && tier === 'fast' && device.effectiveViewportWidth <= 640) {
+    tier = 'medium';
+  }
+
+  // Respect runtime stall-based downgrade ceiling
+  if (TIER_RANK[tier] > TIER_RANK[sessionTierCeiling]) {
+    tier = sessionTierCeiling;
+  }
+
+  return tier;
+}
+
+/**
+ * Records a real video buffering stall. If >= 2 stalls occur within 12s,
+ * automatically steps down the adaptive quality tier for smoother, lower-data playback.
+ */
+export function reportPlaybackStall(): NetworkSpeedTier {
+  const now = Date.now();
+  recentStallTimestamps = recentStallTimestamps.filter((ts) => now - ts < 12000);
+  recentStallTimestamps.push(now);
+
+  if (recentStallTimestamps.length >= 2) {
+    recentStallTimestamps = [];
+    const currentRank = TIER_RANK[getNetworkSpeedTier()];
+    if (currentRank > 0) {
+      sessionTierCeiling = RANK_TO_TIER[currentRank - 1];
+      notifyTierListeners();
+    }
+  }
+
+  return getNetworkSpeedTier();
+}
+
 export function subscribeToNetworkSpeedChange(
   onChange: (tier: NetworkSpeedTier) => void
 ): () => void {
-  const conn = getNavigatorConnection();
-  if (!conn?.addEventListener || !conn?.removeEventListener) {
-    return () => {};
-  }
+  tierListeners.add(onChange);
 
-  const handleChange = () => {
-    onChange(getNetworkSpeedTier());
+  const conn = getNavigatorConnection();
+  const handleNetworkChange = () => {
+    // Reset stall ceiling when the user switches to a genuinely faster network
+    const rawTier = getRawNetworkTier();
+    if (rawTier === 'fast') {
+      sessionTierCeiling = 'fast';
+      recentStallTimestamps = [];
+    }
+    notifyTierListeners();
   };
 
-  conn.addEventListener('change', handleChange);
+  if (conn?.addEventListener) {
+    conn.addEventListener('change', handleNetworkChange);
+  }
+
+  let reducedDataMql: MediaQueryList | null = null;
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    try {
+      reducedDataMql = window.matchMedia('(prefers-reduced-data: reduce)');
+      reducedDataMql.addEventListener?.('change', handleNetworkChange);
+    } catch {
+      reducedDataMql = null;
+    }
+  }
+
   return () => {
-    conn.removeEventListener?.('change', handleChange);
+    tierListeners.delete(onChange);
+    if (conn?.removeEventListener) {
+      conn.removeEventListener('change', handleNetworkChange);
+    }
+    reducedDataMql?.removeEventListener?.('change', handleNetworkChange);
   };
 }
 
 export function getAdaptiveQualityConfig(tier: NetworkSpeedTier = getNetworkSpeedTier()) {
+  const device = getDeviceCapabilityProfile();
+  const maxFastVideoWidth =
+    device.effectiveViewportWidth <= 540
+      ? 720
+      : device.effectiveViewportWidth <= 800
+      ? 720
+      : 1080;
+
   if (tier === 'slow') {
     return {
       tier,
       videoWidth: 480,
-      videoBitrate: '500k',
+      videoBitrate: '450k',
       imageWidth: 360,
       unsplashQuality: 55,
-      cloudinaryQuality: 'auto' as const,
+      cloudinaryQuality: 'auto:low' as const,
+      preload: 'metadata' as const,
+      hlsStartLevel: 0,
+      hlsMaxHeight: 480,
+      hlsMaxBufferLength: 10,
+      hlsMaxMaxBufferLength: 20,
+      hlsEwmaDefaultEstimate: 450_000,
     };
   }
   if (tier === 'medium') {
     return {
       tier,
       videoWidth: 720,
-      videoBitrate: '1200k',
+      videoBitrate: '1100k',
       imageWidth: 540,
       unsplashQuality: 70,
-      cloudinaryQuality: 'auto' as const,
+      cloudinaryQuality: 'auto:eco' as const,
+      preload: 'metadata' as const,
+      hlsStartLevel: -1,
+      hlsMaxHeight: 720,
+      hlsMaxBufferLength: 18,
+      hlsMaxMaxBufferLength: 32,
+      hlsEwmaDefaultEstimate: 1_500_000,
     };
   }
   return {
     tier,
-    videoWidth: 1080,
-    videoBitrate: undefined,
+    videoWidth: maxFastVideoWidth,
+    videoBitrate: maxFastVideoWidth <= 720 ? '1800k' : undefined,
     imageWidth: 720,
     unsplashQuality: 85,
     cloudinaryQuality: 'auto' as const,
+    preload: 'auto' as const,
+    hlsStartLevel: -1,
+    hlsMaxHeight: maxFastVideoWidth,
+    hlsMaxBufferLength: 28,
+    hlsMaxMaxBufferLength: 45,
+    hlsEwmaDefaultEstimate: 5_000_000,
   };
 }
 
 const CLOUDINARY_TRANSFORM_SEGMENT_RE =
-  /^(?:(?:f|q|w|h|c|br|so|eo|du|ar|dpr|vc|ac|fl|e|l|g)_[^,/]+)(?:,(?:f|q|w|h|c|br|so|eo|du|ar|dpr|vc|ac|fl|e|l|g)_[^,/]+)*$/;
+  /^(?:(?:f|q|w|h|c|br|so|eo|du|ar|dpr|vc|ac|fl|e|l|g|sp)_[^,/]+)(?:,(?:f|q|w|h|c|br|so|eo|du|ar|dpr|vc|ac|fl|e|l|g|sp)_[^,/]+)*$/;
 
 function applyCloudinaryTransform(url: string, transforms: string): string {
   const uploadMarker = '/upload/';
@@ -240,8 +454,106 @@ function applyCloudinaryTransform(url: string, transforms: string): string {
   return `${prefix}${transforms}/${rest}`;
 }
 
+function stripCloudinaryTransforms(url: string): string {
+  const uploadMarker = '/upload/';
+  const uploadIdx = url.indexOf(uploadMarker);
+  if (uploadIdx === -1) return url;
+
+  const prefix = url.slice(0, uploadIdx + uploadMarker.length);
+  const rest = url.slice(uploadIdx + uploadMarker.length);
+  const slashIdx = rest.indexOf('/');
+
+  if (slashIdx !== -1) {
+    const firstSegment = rest.slice(0, slashIdx);
+    if (CLOUDINARY_TRANSFORM_SEGMENT_RE.test(firstSegment)) {
+      return `${prefix}${rest.slice(slashIdx + 1)}`;
+    }
+  }
+  return url;
+}
+
 /**
- * Optimizes Cloudinary URL with f_auto, q_auto and network-adaptive dimensions
+ * Returns a stable cache key for a Cloudinary video URL ignoring transform segments & extension.
+ */
+export function getCloudinaryBaseVideoKey(videoUrl: string): string {
+  if (!videoUrl || !videoUrl.includes('res.cloudinary.com')) return videoUrl;
+  const withoutQuery = videoUrl.split('?')[0];
+  return stripCloudinaryTransforms(withoutQuery).replace(/\.[^/.]+$/, '');
+}
+
+/**
+ * Generates Cloudinary Adaptive Bitrate Streaming (HLS .m3u8) URL using `sp_auto`.
+ * Returns null if the URL is not a Cloudinary video URL.
+ */
+export function getCloudinaryAbrHlsUrl(videoUrl: string): string | null {
+  if (!videoUrl || typeof videoUrl !== 'string') return null;
+  if (!videoUrl.includes('res.cloudinary.com') || !videoUrl.includes('/video/upload/')) {
+    return null;
+  }
+  const withoutQuery = videoUrl.split('?')[0];
+  if (withoutQuery.toLowerCase().endsWith('.m3u8')) {
+    return withoutQuery;
+  }
+  const cleanAssetUrl = withoutQuery.replace(/\.[^/.]+$/, '.m3u8');
+  return applyCloudinaryTransform(cleanAssetUrl, 'sp_auto');
+}
+
+const CANONICAL_IMAGE_WIDTHS = [96, 160, 240, 360, 480, 540, 720, 1080] as const;
+
+export type ImageSizePreset = 'avatar' | 'thumb' | 'grid' | 'full';
+
+const IMAGE_PRESET_WIDTHS: Record<ImageSizePreset, readonly number[]> = {
+  avatar: [96, 160, 240],
+  thumb: [240, 360, 540],
+  grid: [240, 360, 540, 720],
+  full: [480, 720, 1080],
+};
+
+const IMAGE_PRESET_DEFAULT_SIZES: Record<ImageSizePreset, string> = {
+  avatar: '64px',
+  thumb: '120px',
+  grid: '(max-width: 480px) 34vw, 180px',
+  full: '(max-width: 480px) 100vw, 430px',
+};
+
+const IMAGE_PROPS_CACHE_MAX = 400;
+const imagePropsCache = new Map<string, ResponsiveImageProps>();
+
+export interface ResponsiveImageProps {
+  src: string;
+  srcSet?: string;
+  sizes?: string;
+}
+
+function snapToCanonicalImageWidth(width: number): number {
+  if (!Number.isFinite(width) || width <= 0) return 540;
+  for (const bucket of CANONICAL_IMAGE_WIDTHS) {
+    if (width <= bucket) return bucket;
+  }
+  return CANONICAL_IMAGE_WIDTHS[CANONICAL_IMAGE_WIDTHS.length - 1];
+}
+
+function getPresetWidthsForTier(
+  preset: ImageSizePreset,
+  tier: NetworkSpeedTier
+): readonly number[] {
+  if (tier === 'slow') {
+    if (preset === 'avatar') return [96, 160];
+    if (preset === 'thumb') return [240, 360];
+    if (preset === 'grid') return [240, 360];
+    return [360, 480];
+  }
+  if (tier === 'medium') {
+    if (preset === 'avatar') return [96, 160];
+    if (preset === 'thumb') return [240, 360];
+    if (preset === 'grid') return [240, 360, 540];
+    return [480, 720];
+  }
+  return IMAGE_PRESET_WIDTHS[preset];
+}
+
+/**
+ * Optimizes Cloudinary URL with f_auto, q_auto (auto:low / auto:eco / auto) and network/device-adaptive dimensions
  */
 export function getOptimizedCloudinaryUrl(
   url: string,
@@ -263,11 +575,12 @@ export function getOptimizedCloudinaryUrl(
   const resourceType =
     options?.resourceType || (url.includes('/video/upload/') ? 'video' : 'image');
   const adaptive = getAdaptiveQualityConfig(options?.networkTier);
-  const width =
+  const rawWidth =
     options?.width || (resourceType === 'video' ? adaptive.videoWidth : adaptive.imageWidth);
+  const width = resourceType === 'image' ? snapToCanonicalImageWidth(rawWidth) : rawWidth;
   const crop = options?.crop || 'limit';
 
-  // Always keep quality 'auto' (q_auto) in Cloudinary URLs, adjusting resolution/bitrate by speed
+  // Always preserve q_auto family (q_auto:low / q_auto:eco / q_auto) and deterministic transform order for CDN cache hits
   const transformParts = [
     'f_auto',
     `q_${adaptive.cloudinaryQuality}`,
@@ -278,7 +591,13 @@ export function getOptimizedCloudinaryUrl(
     transformParts.push(`br_${adaptive.videoBitrate}`);
   }
 
-  return applyCloudinaryTransform(url, transformParts.join(','));
+  const cleanUrl = url.split('?')[0];
+  const normalizedUrl =
+    resourceType === 'video' && cleanUrl.toLowerCase().endsWith('.m3u8')
+      ? cleanUrl.replace(/\.m3u8$/i, '.mp4')
+      : cleanUrl;
+
+  return applyCloudinaryTransform(normalizedUrl, transformParts.join(','));
 }
 
 /**
@@ -294,17 +613,17 @@ export function getCloudinaryVideoThumbnailUrl(
   }
 
   const adaptive = getAdaptiveQualityConfig(networkTier);
-  const resolvedWidth = width || adaptive.imageWidth;
+  const resolvedWidth = snapToCanonicalImageWidth(width || adaptive.imageWidth);
 
   // Replace file extension with .jpg and add auto frame selection so_auto + q_auto
-  const cleanUrl = videoUrl.replace(/\.[^/.]+$/, '.jpg');
-  const transforms = `f_auto,q_auto,w_${resolvedWidth},c_limit,so_auto`;
+  const cleanUrl = videoUrl.split('?')[0].replace(/\.[^/.]+$/, '.jpg');
+  const transforms = `f_auto,q_${adaptive.cloudinaryQuality},w_${resolvedWidth},c_limit,so_auto`;
 
   return applyCloudinaryTransform(cleanUrl, transforms);
 }
 
 /**
- * Returns adaptive video URL according to current internet speed
+ * Returns adaptive progressive video URL according to current internet speed & device
  * (Cloudinary links always preserve q_auto with adaptive resolution/bitrate)
  */
 export function getAdaptiveVideoUrl(
@@ -348,9 +667,11 @@ export function getAdaptiveThumbnailUrl(
   if (posterOrVideoUrl.includes('images.unsplash.com')) {
     try {
       const parsed = new URL(posterOrVideoUrl);
-      parsed.searchParams.set('w', String(adaptive.imageWidth));
+      const snappedW = snapToCanonicalImageWidth(adaptive.imageWidth);
+      parsed.searchParams.set('w', String(snappedW));
       parsed.searchParams.set('q', String(adaptive.unsplashQuality));
       parsed.searchParams.set('auto', 'format');
+      parsed.searchParams.set('fit', 'max');
       return parsed.toString();
     } catch {
       return posterOrVideoUrl;
@@ -358,6 +679,99 @@ export function getAdaptiveThumbnailUrl(
   }
 
   return posterOrVideoUrl;
+}
+
+function buildOptimizedImageUrlAtWidth(
+  rawUrl: string,
+  width: number,
+  tier: NetworkSpeedTier
+): string {
+  const adaptive = getAdaptiveQualityConfig(tier);
+  if (rawUrl.includes('res.cloudinary.com')) {
+    if (rawUrl.includes('/video/upload/')) {
+      return getCloudinaryVideoThumbnailUrl(rawUrl, width, tier);
+    }
+    return getOptimizedCloudinaryUrl(rawUrl, {
+      resourceType: 'image',
+      width,
+      networkTier: tier,
+    });
+  }
+
+  if (rawUrl.includes('images.unsplash.com')) {
+    try {
+      const parsed = new URL(rawUrl);
+      parsed.searchParams.set('w', String(width));
+      parsed.searchParams.set('q', String(adaptive.unsplashQuality));
+      parsed.searchParams.set('auto', 'format');
+      parsed.searchParams.set('fit', 'max');
+      return parsed.toString();
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  return rawUrl;
+}
+
+/**
+ * Generates deterministic, CDN-cache-friendly responsive image attributes (`src`, `srcSet`, `sizes`)
+ * for Cloudinary and Unsplash media while leaving local/SVG/external URLs untouched.
+ */
+export function getResponsiveImageProps(
+  url: string,
+  options?: {
+    preset?: ImageSizePreset;
+    sizes?: string;
+    networkTier?: NetworkSpeedTier;
+  }
+): ResponsiveImageProps {
+  if (!url || typeof url !== 'string') {
+    return { src: '' };
+  }
+
+  const trimmed = url.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith('blob:') ||
+    trimmed.startsWith('data:') ||
+    trimmed.toLowerCase().includes('.svg')
+  ) {
+    return { src: trimmed };
+  }
+
+  const isOptimizable =
+    trimmed.includes('res.cloudinary.com') || trimmed.includes('images.unsplash.com');
+  if (!isOptimizable) {
+    return { src: trimmed };
+  }
+
+  const preset = options?.preset || 'grid';
+  const tier = options?.networkTier || getNetworkSpeedTier();
+  const sizes = options?.sizes || IMAGE_PRESET_DEFAULT_SIZES[preset];
+  const cacheKey = `${tier}|${preset}|${sizes}|${trimmed}`;
+
+  const cached = imagePropsCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const widths = getPresetWidthsForTier(preset, tier);
+  const srcSet = widths
+    .map((w) => `${buildOptimizedImageUrlAtWidth(trimmed, w, tier)} ${w}w`)
+    .join(', ');
+  const defaultWidth = widths[Math.min(widths.length - 1, preset === 'grid' && tier === 'fast' ? 2 : widths.length - 1)];
+  const src = buildOptimizedImageUrlAtWidth(trimmed, defaultWidth, tier);
+
+  const result: ResponsiveImageProps = { src, srcSet, sizes };
+  if (imagePropsCache.size >= IMAGE_PROPS_CACHE_MAX) {
+    const oldestKey = imagePropsCache.keys().next().value;
+    if (oldestKey) {
+      imagePropsCache.delete(oldestKey);
+    }
+  }
+  imagePropsCache.set(cacheKey, result);
+  return result;
 }
 
 export function getVideoTooLargeMessage(isHi: boolean): string {
@@ -405,6 +819,29 @@ export function formatUploadErrorMessage(err: unknown, isHi: boolean): string {
 
   if (lower.includes('aborted')) {
     return isHi ? 'अपलोड रद्द कर दिया गया।' : 'Upload was cancelled.';
+  }
+
+  if (
+    lower.includes('authentication') ||
+    lower.includes('unauthorized') ||
+    lower.includes('invalid or expired') ||
+    lower.includes('id token') ||
+    lower.includes('please log in') ||
+    lower.includes('401')
+  ) {
+    return isHi
+      ? 'मीडिया अपलोड करने के लिए कृपया दोबारा लॉगिन करें।'
+      : 'Please log in again to upload media.';
+  }
+
+  if (
+    lower.includes('not configured') ||
+    lower.includes('unavailable') ||
+    lower.includes('valid cloudinary')
+  ) {
+    return isHi
+      ? 'Cloudinary अपलोड सेवा उपलब्ध नहीं है। कोई गलत या लोकल URL सेव नहीं किया गया।'
+      : 'Cloudinary upload service is unavailable. No local or invalid URL was saved.';
   }
 
   if (rawMessage.trim()) {
@@ -464,12 +901,19 @@ function postFormDataWithProgress(
   url: string,
   formData: FormData,
   onProgress?: (percent: number) => void,
-  timeoutMs = 120000
+  timeoutMs = 120000,
+  headers?: Record<string, string>
 ): Promise<XhrUploadResult> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url, true);
     xhr.timeout = timeoutMs;
+
+    if (headers) {
+      for (const [key, value] of Object.entries(headers)) {
+        xhr.setRequestHeader(key, value);
+      }
+    }
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && event.total > 0) {
@@ -568,8 +1012,26 @@ export async function uploadMediaToCloudinary(
 
   const { cloudName, uploadPreset } = getCloudinaryConfig();
 
-  // Try Server-Side Proxy First if available (keeps everything on backend)
+  // Enforce Firebase Authentication before uploading media
+  await auth.authStateReady();
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous) {
+    throw new Error('Authentication required. Please log in to upload media.');
+  }
+
+  let firebaseIdToken = '';
+  try {
+    firebaseIdToken = await currentUser.getIdToken();
+  } catch {
+    throw new Error('Authentication required. Please log in again to upload media.');
+  }
+  if (!firebaseIdToken) {
+    throw new Error('Authentication required. Missing Firebase ID token.');
+  }
+
+  // Try Server-Side Proxy First if available (verifies Firebase ID token on server)
   let serverNotConfigured = false;
+  let authRejected = false;
   try {
     const formData = new FormData();
     formData.append('file', uploadPayload);
@@ -580,12 +1042,16 @@ export async function uploadMediaToCloudinary(
       '/api/cloudinary/upload',
       formData,
       onProgress,
-      timeoutMs
+      timeoutMs,
+      { Authorization: `Bearer ${firebaseIdToken}` }
     );
 
     if (serverRes.status >= 200 && serverRes.status < 300) {
       const data = JSON.parse(serverRes.responseText || '{}');
       if (data.secure_url) {
+        if (!data.secure_url || !isValidCloudinaryMediaUrl(data.secure_url) || !data.public_id) {
+          throw new Error('Cloudinary did not return a valid media URL');
+        }
         onProgress?.(100);
         const optimized = getOptimizedCloudinaryUrl(data.secure_url, { resourceType });
         const thumb =
@@ -607,11 +1073,14 @@ export async function uploadMediaToCloudinary(
           createdAt: data.created_at || new Date().toISOString(),
         };
       }
-      throw new Error('Invalid server response during upload');
+      throw new Error('Cloudinary did not return a valid media URL');
     }
 
     const errMsg = parseErrorResponse(serverRes.responseText, serverRes.status);
-    if (serverRes.status === 400 && errMsg.toLowerCase().includes('not configured')) {
+    if (serverRes.status === 401 || serverRes.status === 403 || serverRes.status === 503) {
+      authRejected = true;
+      throw new Error(errMsg || 'Authentication required. Please log in again to upload media.');
+    } else if (serverRes.status === 400 && errMsg.toLowerCase().includes('not configured')) {
       serverNotConfigured = true;
     } else if (serverRes.status === 404) {
       // Proxy route absent (static preview)
@@ -620,15 +1089,18 @@ export async function uploadMediaToCloudinary(
       throw new Error(errMsg);
     }
   } catch (err) {
+    if (authRejected) {
+      throw err;
+    }
     if (!serverNotConfigured) {
-      // Only fall back to direct upload when credentials exist client-side and server wasn't reached cleanly
+      // Only fall back to direct Cloudinary upload if server route wasn't reached AND client credentials exist
       if (!(cloudName && uploadPreset)) {
         throw err;
       }
     }
   }
 
-  // 2. Direct Unsigned Upload to Cloudinary API (NO API SECRET REQUIRED)
+  // 2. Direct Unsigned Upload to Cloudinary API (NO API SECRET REQUIRED, real Cloudinary only)
   if (cloudName && uploadPreset) {
     const formData = new FormData();
     formData.append('file', uploadPayload);
@@ -645,7 +1117,7 @@ export async function uploadMediaToCloudinary(
     }
 
     const data = JSON.parse(response.responseText || '{}');
-    if (!data.secure_url) {
+    if (!data.secure_url || !isValidCloudinaryMediaUrl(data.secure_url) || !data.public_id) {
       throw new Error('Cloudinary did not return a valid media URL');
     }
 
@@ -672,27 +1144,98 @@ export async function uploadMediaToCloudinary(
     };
   }
 
-  // 3. Local preview mode ONLY when neither server nor client Cloudinary credentials are configured
-  if (serverNotConfigured) {
-    onProgress?.(100);
-    const localUrl = URL.createObjectURL(uploadPayload);
-    const simId = `infinity_sim_${Date.now()}`;
+  // No local blob or simulated URL fallback allowed — fail explicitly so Firebase never saves invalid URLs
+  throw new Error('Cloudinary upload service is not configured or unavailable.');
+}
+
+export interface SafeCloudinaryDeleteResponse {
+  deleted: boolean;
+  status:
+    | 'kept'
+    | 'pending_backup'
+    | 'blocked_shared_ref'
+    | 'blocked_no_secret'
+    | 'verified_deleted'
+    | 'failed';
+  message?: string;
+  error?: string;
+}
+
+/**
+ * Requests a verified, backup-gated deletion from Cloudinary via our authenticated backend.
+ * Never deletes a Cloudinary file without a valid Firebase ID token, matching ownerUid,
+ * backup verification, and confirmation that no other active content references it.
+ */
+export async function requestSafeCloudinaryDelete(params: {
+  publicId: string;
+  resourceType: 'image' | 'video';
+  ownerUid: string;
+  backupVerified: boolean;
+  sharedRefFound: boolean;
+}): Promise<SafeCloudinaryDeleteResponse> {
+  if (!params.backupVerified) {
     return {
-      publicId: simId,
-      secureUrl: localUrl,
-      optimizedUrl: localUrl,
-      thumbnailUrl: isVideo
-        ? 'https://images.unsplash.com/photo-1492691527719-9d1e07e534b4?w=700&auto=format&fit=crop&q=80'
-        : localUrl,
-      resourceType,
-      format: isVideo ? 'mp4' : 'jpg',
-      bytes: uploadPayload.size,
-      width: 1080,
-      height: 1920,
-      duration: isVideo ? 15 : undefined,
-      createdAt: new Date().toISOString(),
+      deleted: false,
+      status: 'pending_backup',
+      message: 'Verified backup missing; Cloudinary file was kept safe.',
+    };
+  }
+  if (params.sharedRefFound) {
+    return {
+      deleted: false,
+      status: 'blocked_shared_ref',
+      message: 'Media is still referenced elsewhere; Cloudinary file was kept safe.',
+    };
+  }
+  if (!params.publicId || !params.publicId.startsWith('infinity_app/')) {
+    return {
+      deleted: false,
+      status: 'kept',
+      message: 'Non-managed media URL; Cloudinary file was not touched.',
     };
   }
 
-  throw new Error('Upload service is unavailable');
+  await auth.authStateReady();
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.isAnonymous || currentUser.uid !== params.ownerUid) {
+    return {
+      deleted: false,
+      status: 'failed',
+      error: 'Authentication required to delete media.',
+    };
+  }
+
+  try {
+    const idToken = await currentUser.getIdToken();
+    const res = await fetch('/api/cloudinary/delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify(params),
+    });
+
+    const data = (await res.json().catch(() => ({}))) as Partial<SafeCloudinaryDeleteResponse>;
+    if (!res.ok) {
+      return {
+        deleted: false,
+        status: data.status || 'failed',
+        error: data.error || `HTTP ${res.status}`,
+      };
+    }
+
+    return {
+      deleted: Boolean(data.deleted),
+      status: data.status || (data.deleted ? 'verified_deleted' : 'blocked_no_secret'),
+      message: data.message,
+      error: data.error,
+    };
+  } catch (err) {
+    return {
+      deleted: false,
+      status: 'failed',
+      error: err instanceof Error ? err.message : 'Network error',
+    };
+  }
 }

@@ -18,6 +18,7 @@
         "likesCount": { "type": "number" },
         "comments": { "type": "string" },
         "shares": { "type": "string" },
+        "sharesCount": { "type": "number" },
         "soundTitle": { "type": "string" },
         "category": { "type": "string" },
         "isLiked": { "type": "boolean" },
@@ -48,6 +49,20 @@
         "isAccountHidden": { "type": "boolean" }
       },
       "required": ["id", "userId", "username", "slides"]
+    },
+    "StoryView": {
+      "title": "StoryView",
+      "description": "Tracks unique viewers and viewed slide IDs for a user's active 24h story",
+      "type": "object",
+      "properties": {
+        "viewerUid": { "type": "string" },
+        "viewerUsername": { "type": "string" },
+        "viewerAvatar": { "type": "string" },
+        "seenAt": { "type": "number" },
+        "latestSlideTs": { "type": "number" },
+        "slideIds": { "type": "array" }
+      },
+      "required": ["viewerUid", "viewerUsername", "seenAt"]
     },
     "SeenStory": {
       "title": "SeenStory",
@@ -87,7 +102,7 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string" },
-        "email": { "type": "string" },
+        "email": { "type": "string", "description": "Deprecated on public doc; stored strictly in /users/{userId}/private/contact" },
         "name": { "type": "string" },
         "username": { "type": "string" },
         "bio": { "type": "string" },
@@ -102,7 +117,7 @@
         "isBlueTick": { "type": "boolean" },
         "isPremium": { "type": "boolean" },
         "followingList": { "type": "array" },
-        "phone": { "type": "string" },
+        "phone": { "type": "string", "description": "Deprecated on public doc; stored strictly in /users/{userId}/private/contact" },
         "badgeExpiryDate": { "type": "number" },
         "goldenThemeEnabled": { "type": "boolean" },
         "isGuest": { "type": "boolean" },
@@ -135,9 +150,39 @@
             "totalBytes": { "type": "number" },
             "totalMB": { "type": "number" }
           }
-        }
+        },
+        "notificationSettings": {
+          "type": "object",
+          "description": "User-controlled notification category and alert preferences",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "likes": { "type": "boolean" },
+            "comments": { "type": "boolean" },
+            "replies": { "type": "boolean" },
+            "follows": { "type": "boolean" },
+            "mentions": { "type": "boolean" },
+            "messages": { "type": "boolean" },
+            "inAppAlerts": { "type": "boolean" }
+          }
+        },
+        "isAccountRestricted": { "type": "boolean" },
+        "isAccountSuspended": { "type": "boolean" },
+        "safetyWarningCount": { "type": "number" },
+        "lastWarningAt": { "type": ["number", "null"] },
+        "safetyStatus": { "type": "string", "enum": ["good", "warned", "restricted", "suspended"] }
       },
       "required": ["name", "username"]
+    },
+    "PrivateUserContact": {
+      "title": "PrivateUserContact",
+      "description": "Owner-only private contact details (email and phone) isolated under /users/{userId}/private/contact",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "maxLength": 200 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["updatedAt"]
     },
     "Feedback": {
       "title": "Feedback",
@@ -274,11 +319,11 @@
     },
     "UserNotification": {
       "title": "UserNotification",
-      "description": "Real-time user notification for likes, comments, and follows",
+      "description": "Real-time user notification for likes, comments, replies, follows, and mentions",
       "type": "object",
       "properties": {
         "id": { "type": "string" },
-        "type": { "type": "string", "enum": ["like", "comment", "follow"] },
+        "type": { "type": "string", "enum": ["like", "comment", "reply", "follow", "follow_request", "mention", "message", "safety_warning"] },
         "actorUid": { "type": "string" },
         "actorUsername": { "type": "string", "maxLength": 60 },
         "actorName": { "type": "string", "maxLength": 80 },
@@ -286,7 +331,10 @@
         "recipientUid": { "type": "string" },
         "reelId": { "type": "string", "maxLength": 128 },
         "reelTitle": { "type": "string", "maxLength": 200 },
+        "commentId": { "type": "string", "maxLength": 128 },
+        "replyId": { "type": "string", "maxLength": 128 },
         "commentText": { "type": "string", "maxLength": 200 },
+        "targetType": { "type": "string", "enum": ["reel", "post", "profile", "comment", "reply", "message", "follow_request"] },
         "message": { "type": "string", "maxLength": 500 },
         "read": { "type": "boolean" },
         "createdAt": { "type": "number" }
@@ -322,6 +370,146 @@
         "createdAt": { "type": "number" }
       },
       "required": ["blockId", "blockerUid", "blockerUsername", "blockedUsername", "createdAt"]
+    },
+    "MutedUser": {
+      "title": "MutedUser",
+      "description": "Owner-only muted user entry stored under users/{userId}/muted/{mutedKey}",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "mutedUid": { "type": "string", "maxLength": 128 },
+        "mutedUsername": { "type": "string", "maxLength": 60 },
+        "mutedName": { "type": "string", "maxLength": 80 },
+        "mutedAvatar": { "type": "string", "maxLength": 500 },
+        "mutePosts": { "type": "boolean" },
+        "muteStories": { "type": "boolean" },
+        "mutedAt": { "type": "number" }
+      },
+      "required": ["ownerUid", "mutedUsername", "mutePosts", "muteStories", "mutedAt"]
+    },
+    "RestrictedUser": {
+      "title": "RestrictedUser",
+      "description": "Owner-only restricted user entry stored under users/{userId}/restricted/{restrictedKey}",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string" },
+        "restrictedUid": { "type": "string", "maxLength": 128 },
+        "restrictedUsername": { "type": "string", "maxLength": 60 },
+        "restrictedName": { "type": "string", "maxLength": 80 },
+        "restrictedAvatar": { "type": "string", "maxLength": 500 },
+        "restrictedAt": { "type": "number" }
+      },
+      "required": ["ownerUid", "restrictedUsername", "restrictedAt"]
+    },
+    "SafetyReport": {
+      "title": "SafetyReport",
+      "description": "Unified anti-duplicate moderation report stored in /safety_reports/{reportId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "targetType": { "type": "string", "enum": ["reel", "post", "user", "comment", "message"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetUsername": { "type": "string", "maxLength": 60 },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "reporterUsername": { "type": "string", "maxLength": 60 },
+        "category": { "type": "string", "enum": ["spam", "fake_account", "harassment", "hate_speech", "nudity", "scam", "impersonation", "violence", "other"] },
+        "reason": { "type": "string", "maxLength": 500 },
+        "details": { "type": "string", "maxLength": 500 },
+        "riskScore": { "type": "number" },
+        "riskFlags": { "type": "array" },
+        "severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+        "status": { "type": "string", "enum": ["pending", "under_review", "action_taken", "dismissed"] },
+        "adminAction": { "type": "string", "enum": ["none", "dismiss", "warn_user", "hide_content", "restore_content", "restrict_account", "suspend_account", "restore_account"] },
+        "adminNote": { "type": "string", "maxLength": 500 },
+        "reviewedBy": { "type": "string" },
+        "reviewedAt": { "type": ["number", "null"] },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "targetType", "targetId", "targetUsername", "reporterUid", "reporterUsername", "category", "reason", "riskScore", "riskFlags", "severity", "status", "adminAction", "createdAt", "updatedAt"]
+    },
+    "ModerationActionLog": {
+      "title": "ModerationActionLog",
+      "description": "Immutable audit trail for Admin moderation actions stored in /moderation_actions/{actionId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "reportId": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["reel", "post", "user", "comment", "message"] },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetUsername": { "type": "string", "maxLength": 60 },
+        "action": { "type": "string", "enum": ["none", "dismiss", "warn_user", "hide_content", "restore_content", "restrict_account", "suspend_account", "restore_account"] },
+        "note": { "type": "string", "maxLength": 500 },
+        "adminUid": { "type": "string" },
+        "adminEmail": { "type": "string" },
+        "createdAt": { "type": "number" }
+      },
+      "required": ["id", "reportId", "targetType", "targetId", "targetUsername", "action", "adminUid", "adminEmail", "createdAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Strict two-member private chat thread stored in /conversations/{conversationId}",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "participants": { "type": "array" },
+        "participantUsernames": { "type": "array" },
+        "participantProfiles": { "type": "object" },
+        "lastMessageText": { "type": "string", "maxLength": 1000 },
+        "lastMessageSenderUid": { "type": "string", "maxLength": 128 },
+        "lastMessageAt": { "type": "number" },
+        "unreadBy": { "type": "object" },
+        "createdAt": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["id", "participants", "participantUsernames", "participantProfiles", "lastMessageText", "lastMessageSenderUid", "lastMessageAt", "unreadBy", "createdAt", "updatedAt"]
+    },
+    "PrivateMessage": {
+      "title": "PrivateMessage",
+      "description": "Private 1-on-1 message readable and writable strictly by the two conversation participants",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "conversationId": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderUsername": { "type": "string", "maxLength": 60 },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "text": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "number" },
+        "readAt": { "type": ["number", "null"] }
+      },
+      "required": ["id", "conversationId", "senderUid", "senderUsername", "recipientUid", "text", "createdAt", "readAt"]
+    },
+    "PrivacySettings": {
+      "title": "PrivacySettings",
+      "description": "User privacy controls saved inside users/{userId}.privacySettings",
+      "type": "object",
+      "properties": {
+        "profileVisibility": { "type": "string", "enum": ["everyone", "followers", "only_me"] },
+        "postsVisibility": { "type": "string", "enum": ["everyone", "followers", "only_me"] },
+        "activityVisibility": { "type": "string", "enum": ["everyone", "followers", "only_me"] },
+        "showOnlineStatus": { "type": "boolean" },
+        "showLastSeen": { "type": "boolean" },
+        "requireFollowApproval": { "type": "boolean" }
+      },
+      "required": ["profileVisibility", "postsVisibility", "activityVisibility", "showOnlineStatus", "showLastSeen", "requireFollowApproval"]
+    },
+    "UserPresence": {
+      "title": "UserPresence",
+      "description": "Real-time online status and last seen document stored in /presence/{userId}",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 60 },
+        "isOnline": { "type": "boolean" },
+        "lastSeenAt": { "type": "number" },
+        "showOnlineStatus": { "type": "boolean" },
+        "showLastSeen": { "type": "boolean" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": ["uid", "username", "isOnline", "lastSeenAt", "showOnlineStatus", "showLastSeen", "updatedAt"]
     },
     "FollowingUser": {
       "title": "FollowingUser",
@@ -487,6 +675,39 @@
         "durationDays": { "type": "number" }
       },
       "required": ["id", "uid", "badgeType", "referralsSpent", "activatedAt", "expiresAt", "durationDays"]
+    },
+    "RecommendationProfile": {
+      "title": "RecommendationProfile",
+      "description": "Owner-only compact personalization profile storing interests, watch stats, shares, comments, not-interested items, and recently seen reels",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "preferredHashtags": { "type": "object" },
+        "preferredCreators": { "type": "object" },
+        "preferredSounds": { "type": "object" },
+        "notInterestedReelIds": { "type": "array", "maxItems": 100 },
+        "notInterestedCreators": { "type": "array", "maxItems": 50 },
+        "recentSeenReels": { "type": "object" },
+        "watchStats": { "type": "object" },
+        "sharedReelIds": { "type": "array", "maxItems": 60 },
+        "commentedReelIds": { "type": "array", "maxItems": 60 },
+        "totalWatchSeconds": { "type": "number" },
+        "updatedAt": { "type": "number" }
+      },
+      "required": [
+        "uid",
+        "preferredHashtags",
+        "preferredCreators",
+        "preferredSounds",
+        "notInterestedReelIds",
+        "notInterestedCreators",
+        "recentSeenReels",
+        "watchStats",
+        "sharedReelIds",
+        "commentedReelIds",
+        "totalWatchSeconds",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -518,13 +739,21 @@
       "schema": "Story",
       "description": "Stories collection storing 24h photo and video slides with Cloudinary URLs"
     },
+    "/stories/{storyId}/views/{viewerUid}": {
+      "schema": "StoryView",
+      "description": "Per-story viewer list visible strictly to the story owner"
+    },
     "/posts/{postId}": {
       "schema": "Post",
       "description": "Posts collection storing gallery photos and videos with Cloudinary URLs"
     },
     "/users/{userId}": {
       "schema": "UserProfile",
-      "description": "User profiles collection"
+      "description": "Public user profiles collection (no email or phone stored here)"
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": "PrivateUserContact",
+      "description": "Owner-only and admin-only private contact details (email, phone) keyed by docId == 'contact'"
     },
     "/usernames/{username}": {
       "schema": "UsernameClaim",
@@ -605,6 +834,46 @@
     "/rewardClaims/{claimId}": {
       "schema": "RewardClaim",
       "description": "Immutable Blue Badge and Premium Badge claim history"
+    },
+    "/users/{userId}/contentVault/{vaultId}": {
+      "schema": "ContentVaultItem",
+      "description": "Owner-only Archive and Recently Deleted (30-day) lossless backups for Posts, Reels, and Stories"
+    },
+    "/users/{userId}/deletedBackups/{backupId}": {
+      "schema": "DeletedBackupManifest",
+      "description": "Owner-only append-only backup manifests saved prior to permanent deletion"
+    },
+    "/users/{userId}/muted/{mutedKey}": {
+      "schema": "MutedUser",
+      "description": "Owner-only muted users subcollection"
+    },
+    "/users/{userId}/restricted/{restrictedKey}": {
+      "schema": "RestrictedUser",
+      "description": "Owner-only restricted users subcollection"
+    },
+    "/safety_reports/{reportId}": {
+      "schema": "SafetyReport",
+      "description": "Anti-duplicate unified safety reports collection reviewed by Admin"
+    },
+    "/moderation_actions/{actionId}": {
+      "schema": "ModerationActionLog",
+      "description": "Immutable Admin moderation action audit trail"
+    },
+    "/conversations/{conversationId}": {
+      "schema": "Conversation",
+      "description": "Strict two-member private chat conversations"
+    },
+    "/conversations/{conversationId}/messages/{messageId}": {
+      "schema": "PrivateMessage",
+      "description": "Real-time private messages accessible solely by the two members of the parent conversation"
+    },
+    "/presence/{userId}": {
+      "schema": "UserPresence",
+      "description": "Privacy-aware real-time online status and last seen records"
+    },
+    "/users/{userId}/recommendation/{docId}": {
+      "schema": "RecommendationProfile",
+      "description": "Owner-only compact personalization profile for smart Reels recommendations"
     }
   }
 }

@@ -4,6 +4,7 @@ import { X, Search, Users, Lock, Loader2, CheckCircle2 } from 'lucide-react';
 import { FollowListUser, UserProfile } from '../types';
 import { getFollowListPageFromFirebase } from '../firebase/services';
 import { playClickSound } from '../utils/audio';
+import { SmartImage } from './SmartImage';
 
 const PAGE_SIZE = 30;
 
@@ -393,7 +394,7 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
                           }}
                           className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                         >
-                          <img
+                          <SmartImage
                             src={
                               item.avatarUrl ||
                               `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
@@ -401,6 +402,8 @@ export const FollowListModal: React.FC<FollowListModalProps> = ({
                               )}`
                             }
                             alt={item.name || item.username}
+                            preset="avatar"
+                            sizes="44px"
                             className="w-10 h-10 rounded-full object-cover ring-1 ring-zinc-700 shrink-0 bg-zinc-900"
                           />
                           <div className="min-w-0 flex-1">

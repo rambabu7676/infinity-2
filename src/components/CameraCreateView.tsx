@@ -25,6 +25,7 @@ import {
   getVideoTooLargeMessage,
   formatUploadErrorMessage,
   readVideoDurationSeconds,
+  isValidCloudinaryMediaUrl,
 } from '../utils/cloudinary';
 import {
   DAILY_MAX_VIDEO_UPLOADS,
@@ -762,29 +763,38 @@ export const CameraCreateView: React.FC<CameraCreateViewProps> = ({
       let cloudinaryData: CloudinaryUploadResult | undefined = undefined;
       let uploadedVideoBytes = uploadBlob?.size || 0;
 
-      if (uploadBlob) {
-        const result = await uploadMediaToCloudinary(uploadBlob, {
-          folder: createMode === 'Post' ? 'posts' : 'reels',
-          resourceType: capturedMediaType === 'image' ? 'image' : 'video',
-          maxDimension: 1080,
-          onProgress: (percent) => {
-            setUploadProgress(percent);
-          },
-        });
+      if (!uploadBlob) {
+        throw new Error('Cloudinary upload service is unavailable');
+      }
 
-        finalVideoUrl = result.optimizedUrl || result.secureUrl;
-        finalPosterUrl =
-          result.thumbnailUrl ||
-          (capturedMediaType === 'image' ? result.secureUrl : finalPosterUrl);
-        cloudinaryData = result;
-        if (typeof result.bytes === 'number' && result.bytes > 0) {
-          uploadedVideoBytes = result.bytes;
-        }
+      const result = await uploadMediaToCloudinary(uploadBlob, {
+        folder: createMode === 'Post' ? 'posts' : 'reels',
+        resourceType: capturedMediaType === 'image' ? 'image' : 'video',
+        maxDimension: 1080,
+        onProgress: (percent) => {
+          setUploadProgress(percent);
+        },
+      });
+
+      finalVideoUrl = result.optimizedUrl || result.secureUrl;
+      finalPosterUrl =
+        result.thumbnailUrl ||
+        (capturedMediaType === 'image' ? result.secureUrl : finalPosterUrl);
+      cloudinaryData = result;
+      if (typeof result.bytes === 'number' && result.bytes > 0) {
+        uploadedVideoBytes = result.bytes;
+      }
+
+      if (!isValidCloudinaryMediaUrl(finalVideoUrl)) {
+        throw new Error('Cloudinary did not return a valid media URL');
+      }
+      if (finalPosterUrl && (finalPosterUrl.startsWith('blob:') || finalPosterUrl.startsWith('data:'))) {
+        finalPosterUrl = capturedMediaType === 'image' ? finalVideoUrl : '';
       }
 
       setUploadProgress(100);
 
-      // Record daily video upload ONLY when video is uploaded (not photo posts)
+      // Record daily video upload ONLY after verified Cloudinary upload succeeds
       if (capturedMediaType === 'video' && onRecordDailyVideoUpload) {
         await onRecordDailyVideoUpload(uploadedVideoBytes);
       }

@@ -16,10 +16,23 @@ import {
   Clapperboard,
   PlusSquare
 } from 'lucide-react';
-import { ActiveTab, AppLanguage, CreateMode, DailyVideoUploadStats, FeedType, ReelComment, ReelItem, RewardsOfferConfig, StoryItem, StorySlide, UserProfile, NotificationItem, BlockedUserEntry, FollowListUser, FollowRequestItem } from './types';
+import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
+import { ActiveTab, AppLanguage, ChatParticipantProfile, CreateMode, DailyVideoUploadStats, FeedType, ProfileHighlight, ReelComment, ReelItem, RecommendationProfile, RecommendationSignalEvent, RewardsOfferConfig, StoryItem, StorySlide, UserProfile, NotificationItem, NotificationSettings, PrivacySettings, BlockedUserEntry, MutedUserEntry, RestrictedUserEntry, FollowListUser, FollowRequestItem } from './types';
 import { useLanguage } from './i18n/LanguageContext';
 import { translations } from './i18n/translations';
 import { getActiveThemeColorHex, getEffectiveBadgeStatus } from './utils/theme';
+import { loadSearchHistory } from './utils/discovery';
+import {
+  applyRecommendationSignal,
+  createEmptyRecommendationProfile,
+  rankReelsForYou,
+} from './utils/recommendations';
+import {
+  computeTotalUnreadNotificationCount,
+  isNotificationCategoryEnabled,
+  mergeAndSortNotifications,
+  normalizeNotificationSettings,
+} from './utils/notifications';
 import { HomeFeedView } from './components/HomeFeedView';
 import { ExploreView } from './components/ExploreView';
 import { ShareSheetModal } from './components/ShareSheetModal';
@@ -28,11 +41,13 @@ import { ReelViewerModal } from './components/ReelViewerModal';
 import { CameraCreateView } from './components/CameraCreateView';
 import { ProfileView } from './components/ProfileView';
 import { SettingsModal } from './components/SettingsModal';
+import { ArchiveAndDeletedModal } from './components/ArchiveAndDeletedModal';
 import { VideoUploadModal } from './components/VideoUploadModal';
 import { StoryViewerModal } from './components/StoryViewerModal';
 import { StoryCreateModal } from './components/StoryCreateModal';
 import { AuthModal } from './components/AuthModal';
 import { MessagesModal, NotificationsModal, SearchModal } from './components/HeaderModals';
+import { SmartImage } from './components/SmartImage';
 import confetti from 'canvas-confetti';
 import { playClickSound, playLikePop, playWinChime } from './utils/audio';
 import {
@@ -42,6 +57,9 @@ import {
   MAX_REEL_DURATION_SECONDS,
   getVideoTooLargeMessage,
   formatUploadErrorMessage,
+  isValidCloudinaryMediaUrl,
+  isDisallowedLocalMediaUrl,
+  getCloudinaryVideoThumbnailUrl,
 } from './utils/cloudinary';
 import { RefreshResultStatus } from './hooks/usePullToRefresh';
 import {
@@ -53,6 +71,9 @@ import {
   subscribeToStoriesFromFirebase,
   markStorySeenInFirebase,
   getSeenStoriesFromFirebase,
+  recordStoryViewInFirebase,
+  pruneOwnerExpiredStoriesInFirebase,
+  saveUserHighlightsToFirebase,
   filterActiveStorySlides,
   getLatestSlideTimestamp,
   STORY_TTL_MS,
@@ -75,8 +96,13 @@ import {
   deleteReelCommentFromFirebase,
   getReelsByIdsFromFirebase,
   createUserNotificationInFirebase,
+  notifyMentionedUsersInFirebase,
   subscribeToUserNotifications,
+  subscribeToUnreadNotifications,
+  getOlderNotificationsPageFromFirebase,
+  markNotificationReadInFirebase,
   markAllNotificationsReadInFirebase,
+  saveUserNotificationSettingsInFirebase,
   CreatorLikeContentItem,
   subscribeToCreatorLikesInFirebase,
   deactivateUserAccountInFirebase,
@@ -88,10 +114,16 @@ import {
   unblockUserInFirebase,
   subscribeToUserBlockedList,
   subscribeToBlockedByUsers,
+  muteUserInFirebase,
+  unmuteUserInFirebase,
+  subscribeToUserMutedList,
+  restrictUserInFirebase,
+  unrestrictUserInFirebase,
+  subscribeToUserRestrictedList,
+  submitSafetyReportInFirebase,
   subscribeToUserFollowCounts,
   resolveFullUserProfileForNavigation,
   updateReelCaptionInFirebase,
-  deleteReelAndAssociatedDataFromFirebase,
   updateUserPostsCountInFirebase,
   saveUserLanguageToFirebase,
   subscribeToPrivateUsernames,
@@ -103,11 +135,23 @@ import {
   acceptFollowRequestInFirebase,
   declineFollowRequestInFirebase,
   removeFollowerInFirebase,
+  moveReelOrPostToVaultInFirebase,
+  moveStorySlideToVaultInFirebase,
   updateAccountPrivacyInFirebase,
+  saveUserPrivacySettingsInFirebase,
+  updateUserPresenceInFirebase,
+  subscribeToRestrictedVisibilityUsers,
+  getRecommendationProfileFromFirebase,
+  saveRecommendationProfileInFirebase,
+  incrementReelShareInFirebase,
   getDailyVideoUploadsFromFirebase,
   recordDailyVideoUploadInFirebase,
   normalizeDailyVideoUploadStats,
 } from './firebase/services';
+import {
+  PRESENCE_HEARTBEAT_MS,
+  normalizePrivacySettings,
+} from './utils/privacy';
 import {
   MAX_HASHTAGS,
   HASHTAG_LIMIT_ERROR_MESSAGE,
@@ -159,18 +203,43 @@ export default function App() {
   const [selectedVideo, setSelectedVideo] = useState<ReelItem | null>(null);
   const [shareSheetReel, setShareSheetReel] = useState<ReelItem | null>(null);
   const [settingsVisible, setSettingsVisible] = useState(false);
+  const [vaultModalOpen, setVaultModalOpen] = useState(false);
+  const [vaultModalMode, setVaultModalMode] = useState<'archived' | 'deleted'>('archived');
   const [spinModalVisible, setSpinModalVisible] = useState(false);
   const spinSourceRef = useRef<'reel_gift' | 'other'>('other');
   const [videoUploadModalVisible, setVideoUploadModalVisible] = useState(false);
   const [messagesVisible, setMessagesVisible] = useState(false);
+  const [messagesInitialPeer, setMessagesInitialPeer] = useState<ChatParticipantProfile | null>(null);
   const [notificationsVisible, setNotificationsVisible] = useState(false);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState<NotificationItem[]>([]);
+  const [olderNotifications, setOlderNotifications] = useState<NotificationItem[]>([]);
+  const [notificationsCursor, setNotificationsCursor] =
+    useState<QueryDocumentSnapshot<DocumentData> | null>(null);
+  const [notificationsHasMore, setNotificationsHasMore] = useState(false);
+  const [loadingOlderNotifications, setLoadingOlderNotifications] = useState(false);
+  const notificationsCursorSeededRef = useRef(false);
+  const [openCommentsOnReelOpen, setOpenCommentsOnReelOpen] = useState(false);
   const [blockedUsers, setBlockedUsers] = useState<BlockedUserEntry[]>([]);
   const [blockedByUsernames, setBlockedByUsernames] = useState<string[]>([]);
+  const [mutedUsers, setMutedUsers] = useState<MutedUserEntry[]>([]);
+  const [restrictedUsers, setRestrictedUsers] = useState<RestrictedUserEntry[]>([]);
   const [privateUsernames, setPrivateUsernames] = useState<string[]>([]);
+  const [followersOnlyUsernames, setFollowersOnlyUsernames] = useState<string[]>([]);
+  const [onlyMeUsernames, setOnlyMeUsernames] = useState<string[]>([]);
   const [incomingFollowRequests, setIncomingFollowRequests] = useState<FollowRequestItem[]>([]);
   const [sentFollowRequestUsernames, setSentFollowRequestUsernames] = useState<string[]>([]);
   const [privacyUpdating, setPrivacyUpdating] = useState(false);
+  const [recommendationProfile, setRecommendationProfile] = useState<RecommendationProfile>(() =>
+    createEmptyRecommendationProfile('guest_user')
+  );
+  const recommendationProfileRef = useRef<RecommendationProfile>(recommendationProfile);
+  recommendationProfileRef.current = recommendationProfile;
+  const recommendationDirtyRef = useRef(false);
+  const recommendationFlushTimerRef = useRef<number | null>(null);
+  const sessionSeenReelIdsRef = useRef<Set<string>>(new Set());
+  const [recommendationRankTick, setRecommendationRankTick] = useState(0);
+  const viewerReelsSnapshotRef = useRef<ReelItem[] | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
   const [searchInitialUser, setSearchInitialUser] = useState<UserProfile | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -179,6 +248,7 @@ export default function App() {
   const [rewardsConfig, setRewardsConfig] = useState<RewardsOfferConfig>(DEFAULT_REWARDS_CONFIG);
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState<number>(0);
   const [openSettingsToBadgesRewards, setOpenSettingsToBadgesRewards] = useState<boolean>(false);
+  const [openSettingsToNotifications, setOpenSettingsToNotifications] = useState<boolean>(false);
 
   // Creator All Likes real-time list from Firebase (reels + posts)
   const [firebaseCreatorLikeItems, setFirebaseCreatorLikeItems] = useState<CreatorLikeContentItem[]>([]);
@@ -283,6 +353,12 @@ export default function App() {
   const [reelsHydratedFromDb, setReelsHydratedFromDb] = useState(false);
   const reelsRef = useRef<ReelItem[]>(reels);
   reelsRef.current = reels;
+  const reelLikeInFlightRef = useRef<Set<string>>(new Set());
+  const commentLikeInFlightRef = useRef<Set<string>>(new Set());
+  const commentDeleteInFlightRef = useRef<Set<string>>(new Set());
+  const shareInFlightRef = useRef<Set<string>>(new Set());
+  const recordedStorySlideViewsRef = useRef<Set<string>>(new Set());
+  const prunedStoryUidRef = useRef<string | null>(null);
   const syncedPostsCountUidRef = useRef<string | null>(null);
 
   // Sync Firebase Auth state and track auth readiness before attaching Firestore listeners
@@ -600,21 +676,6 @@ export default function App() {
     return () => unsubscribe();
   }, [userProfile.uid, userProfile.isGuest]);
 
-  // Subscribe to real-time notifications for the logged-in user
-  useEffect(() => {
-    const uid = userProfile.uid;
-    if (!uid || userProfile.isGuest || uid === 'guest_user') {
-      setNotifications([]);
-      return;
-    }
-
-    const unsubscribe = subscribeToUserNotifications(uid, (items) => {
-      setNotifications(items);
-    });
-
-    return () => unsubscribe();
-  }, [userProfile.uid, userProfile.isGuest]);
-
   const blockedByMeUsernames = React.useMemo(
     () => blockedUsers.map((b) => b.blockedUsername).filter(Boolean),
     [blockedUsers]
@@ -625,13 +686,245 @@ export default function App() {
     [blockedByMeUsernames, blockedByUsernames]
   );
 
-  // Subscribe to users I blocked & users who blocked me from Firebase
+  const mutedUsernames = React.useMemo(
+    () => mutedUsers.map((m) => m.mutedUsername).filter(Boolean),
+    [mutedUsers]
+  );
+
+  const mutedPostUsernamesSet = React.useMemo(
+    () => new Set<string>(mutedUsers.filter((m) => m.mutePosts !== false).map((m) => m.mutedUsername)),
+    [mutedUsers]
+  );
+
+  const mutedStoryUsernamesSet = React.useMemo(
+    () => new Set<string>(mutedUsers.filter((m) => m.muteStories !== false).map((m) => m.mutedUsername)),
+    [mutedUsers]
+  );
+
+  const restrictedUsernames = React.useMemo(
+    () => restrictedUsers.map((r) => r.restrictedUsername).filter(Boolean),
+    [restrictedUsers]
+  );
+
+  const restrictedByMeSet = React.useMemo(
+    () => new Set<string>(restrictedUsernames),
+    [restrictedUsernames]
+  );
+
+  const allBlockedUsernamesRef = useRef<Set<string>>(allBlockedUsernamesSet);
+  allBlockedUsernamesRef.current = allBlockedUsernamesSet;
+  const mutedPostUsernamesRef = useRef<Set<string>>(mutedPostUsernamesSet);
+  mutedPostUsernamesRef.current = mutedPostUsernamesSet;
+  const restrictedByMeRef = useRef<Set<string>>(restrictedByMeSet);
+  restrictedByMeRef.current = restrictedByMeSet;
+
+  const notificationSettings = React.useMemo(
+    () => normalizeNotificationSettings(userProfile.notificationSettings),
+    [userProfile.notificationSettings]
+  );
+  const notificationSettingsRef = useRef<NotificationSettings>(notificationSettings);
+  notificationSettingsRef.current = notificationSettings;
+
+  const allNotifications = React.useMemo(
+    () => mergeAndSortNotifications(notifications, olderNotifications),
+    [notifications, olderNotifications]
+  );
+
+  const filterVisibleNotification = useCallback(
+    (n: NotificationItem) => {
+      if (n.type === 'safety_warning') return true;
+      if (allBlockedUsernamesSet.has(n.actorUsername)) return false;
+      if (restrictedByMeSet.has(n.actorUsername)) return false;
+      if (mutedPostUsernamesSet.has(n.actorUsername)) return false;
+      return isNotificationCategoryEnabled(notificationSettings, n.type);
+    },
+    [allBlockedUsernamesSet, restrictedByMeSet, mutedPostUsernamesSet, notificationSettings]
+  );
+
+  const visibleNotifications = React.useMemo(
+    () => allNotifications.filter(filterVisibleNotification),
+    [allNotifications, filterVisibleNotification]
+  );
+
+  const visibleUnreadNotifications = React.useMemo(() => {
+    const mergedUnread = mergeAndSortNotifications(
+      notifications.filter((n) => !n.read),
+      mergeAndSortNotifications(unreadNotifications, olderNotifications.filter((n) => !n.read))
+    );
+    return mergedUnread.filter((n) => !n.read && filterVisibleNotification(n));
+  }, [notifications, unreadNotifications, olderNotifications, filterVisibleNotification]);
+
+  const unreadNotificationsCount = React.useMemo(
+    () =>
+      computeTotalUnreadNotificationCount({
+        unreadNotifications: visibleUnreadNotifications,
+        incomingFollowRequestUids: incomingFollowRequests.map((r) => r.requesterUid),
+        followsEnabled: notificationSettings.enabled && notificationSettings.follows,
+      }),
+    [visibleUnreadNotifications, incomingFollowRequests, notificationSettings.enabled, notificationSettings.follows]
+  );
+
+  const showToastRef = useRef<((title: string, desc: string) => void) | null>(null);
+
+  // Subscribe to real-time notifications (top 25) + accurate unread pool for the logged-in user
+  useEffect(() => {
+    const uid = userProfile.uid;
+    notificationsCursorSeededRef.current = false;
+    setOlderNotifications([]);
+    setNotificationsCursor(null);
+    setNotificationsHasMore(false);
+    setLoadingOlderNotifications(false);
+
+    if (!uid || userProfile.isGuest || uid === 'guest_user') {
+      setNotifications([]);
+      setUnreadNotifications([]);
+      return;
+    }
+
+    const unsubscribe = subscribeToUserNotifications(
+      uid,
+      (items, meta) => {
+        setNotifications(items);
+        if (meta && !notificationsCursorSeededRef.current) {
+          notificationsCursorSeededRef.current = true;
+          setNotificationsCursor(meta.lastDoc);
+          setNotificationsHasMore(meta.hasMore);
+        }
+        // Real-time live toast alert for brand-new incoming unread notifications
+        if (meta && !meta.isInitial && meta.added.length > 0) {
+          const settings = notificationSettingsRef.current;
+          if (!settings.enabled || !settings.inAppAlerts) return;
+          const newest = meta.added.find(
+            (n) => {
+              if (n.read) return false;
+              if (n.type === 'safety_warning') return true;
+              if (allBlockedUsernamesRef.current.has(n.actorUsername)) return false;
+              if (restrictedByMeRef.current.has(n.actorUsername)) return false;
+              if (mutedPostUsernamesRef.current.has(n.actorUsername)) return false;
+              return isNotificationCategoryEnabled(settings, n.type);
+            }
+          );
+          if (newest) {
+            showToastRef.current?.(
+              newest.actorName || `@${newest.actorUsername}`,
+              newest.message
+            );
+          }
+        }
+      },
+      25
+    );
+
+    const unsubscribeUnread = subscribeToUnreadNotifications(uid, (items) => {
+      setUnreadNotifications(items);
+    });
+
+    return () => {
+      unsubscribe();
+      unsubscribeUnread();
+    };
+  }, [userProfile.uid, userProfile.isGuest]);
+
+  // Load compact recommendation profile once per signed-in user (1 Firestore read)
+  // and flush debounced preference/watch-time updates on hide/unmount.
+  const flushRecommendationProfile = useCallback(() => {
+    if (recommendationFlushTimerRef.current !== null) {
+      window.clearTimeout(recommendationFlushTimerRef.current);
+      recommendationFlushTimerRef.current = null;
+    }
+    const uid = userProfileRef.current.uid;
+    if (
+      !recommendationDirtyRef.current ||
+      !uid ||
+      userProfileRef.current.isGuest ||
+      uid === 'guest_user'
+    ) {
+      return;
+    }
+    recommendationDirtyRef.current = false;
+    void saveRecommendationProfileInFirebase({
+      ...recommendationProfileRef.current,
+      uid,
+    });
+  }, []);
+
+  const recordRecommendationSignal = useCallback(
+    (event: RecommendationSignalEvent, immediateFlush = false) => {
+      if (event.reel?.id && (event.type === 'watch' || event.type === 'not_interested')) {
+        sessionSeenReelIdsRef.current.add(event.reel.id);
+      }
+      const next = applyRecommendationSignal(recommendationProfileRef.current, event);
+      recommendationProfileRef.current = next;
+      setRecommendationProfile(next);
+
+      const uid = userProfileRef.current.uid;
+      if (!uid || userProfileRef.current.isGuest || uid === 'guest_user') {
+        return;
+      }
+
+      recommendationDirtyRef.current = true;
+      if (immediateFlush) {
+        flushRecommendationProfile();
+        return;
+      }
+      if (recommendationFlushTimerRef.current === null) {
+        recommendationFlushTimerRef.current = window.setTimeout(() => {
+          flushRecommendationProfile();
+        }, 8000);
+      }
+    },
+    [flushRecommendationProfile]
+  );
+
+  useEffect(() => {
+    const uid = userProfile.uid;
+    sessionSeenReelIdsRef.current.clear();
+    recommendationDirtyRef.current = false;
+    if (recommendationFlushTimerRef.current !== null) {
+      window.clearTimeout(recommendationFlushTimerRef.current);
+      recommendationFlushTimerRef.current = null;
+    }
+
+    if (!uid || userProfile.isGuest || uid === 'guest_user') {
+      const empty = createEmptyRecommendationProfile('guest_user');
+      recommendationProfileRef.current = empty;
+      setRecommendationProfile(empty);
+      return;
+    }
+
+    let cancelled = false;
+    void getRecommendationProfileFromFirebase(uid).then((loaded) => {
+      if (cancelled) return;
+      recommendationProfileRef.current = loaded;
+      setRecommendationProfile(loaded);
+      setRecommendationRankTick((t) => t + 1);
+    });
+
+    const handleVisibilityOrExit = () => {
+      if (document.visibilityState === 'hidden') {
+        flushRecommendationProfile();
+      }
+    };
+    window.addEventListener('visibilitychange', handleVisibilityOrExit);
+    window.addEventListener('pagehide', flushRecommendationProfile);
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('visibilitychange', handleVisibilityOrExit);
+      window.removeEventListener('pagehide', flushRecommendationProfile);
+      flushRecommendationProfile();
+    };
+  }, [userProfile.uid, userProfile.isGuest, flushRecommendationProfile]);
+
+  // Subscribe to users I blocked, users who blocked me, muted & restricted lists from Firebase
   useEffect(() => {
     const uid = userProfile.uid;
     const uname = (userProfile.username || '').trim();
     if (!uid || userProfile.isGuest || uid === 'guest_user') {
       setBlockedUsers([]);
       setBlockedByUsernames([]);
+      setMutedUsers([]);
+      setRestrictedUsers([]);
       return;
     }
 
@@ -641,21 +934,99 @@ export default function App() {
     const unsubBlockedBy = subscribeToBlockedByUsers(uid, uname, (blockers) => {
       setBlockedByUsernames(blockers);
     });
+    const unsubMuted = subscribeToUserMutedList(uid, (items) => {
+      setMutedUsers(items);
+    });
+    const unsubRestricted = subscribeToUserRestrictedList(uid, (items) => {
+      setRestrictedUsers(items);
+    });
 
     return () => {
       unsubBlocked();
       unsubBlockedBy();
+      unsubMuted();
+      unsubRestricted();
     };
   }, [userProfile.uid, userProfile.username, userProfile.isGuest]);
 
-  // Subscribe globally to accounts marked private so non-followers never see their content
+  // Subscribe globally to accounts marked private / restricted visibility so non-permitted viewers never see their content
   useEffect(() => {
     if (!authReady || !hasEnteredApp) return;
-    const unsubscribe = subscribeToPrivateUsernames((usernames) => {
+    const unsubPrivate = subscribeToPrivateUsernames((usernames) => {
       setPrivateUsernames(usernames);
     });
-    return () => unsubscribe();
+    const unsubVis = subscribeToRestrictedVisibilityUsers((map) => {
+      setFollowersOnlyUsernames(map.followersOnlyUsernames);
+      setOnlyMeUsernames(map.onlyMeUsernames);
+    });
+    return () => {
+      unsubPrivate();
+      unsubVis();
+    };
   }, [authReady, hasEnteredApp]);
+
+  // Real-time online status & last seen presence heartbeat (privacy-aware, low-write)
+  useEffect(() => {
+    const uid = userProfile.uid;
+    const uname = (userProfile.username || '').trim();
+    if (!authReady || !uid || userProfile.isGuest || uid === 'guest_user' || !uname) {
+      return;
+    }
+
+    const privacy = normalizePrivacySettings(
+      userProfile.privacySettings,
+      Boolean(userProfile.isPrivate)
+    );
+
+    const pushPresence = (online: boolean) => {
+      void updateUserPresenceInFirebase({
+        uid,
+        username: uname,
+        isOnline: online,
+        privacy,
+      }).catch(() => {});
+    };
+
+    const isVisible = typeof document === 'undefined' || document.visibilityState === 'visible';
+    pushPresence(isVisible);
+
+    const allowHeartbeat =
+      privacy.activityVisibility !== 'only_me' &&
+      (privacy.showOnlineStatus || privacy.showLastSeen);
+    const heartbeatId = allowHeartbeat
+      ? window.setInterval(() => {
+          if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+            pushPresence(true);
+          }
+        }, PRESENCE_HEARTBEAT_MS)
+      : null;
+
+    const handleVisibility = () => {
+      pushPresence(document.visibilityState === 'visible');
+    };
+    const handlePageHide = () => {
+      pushPresence(false);
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      if (heartbeatId !== null) window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('pagehide', handlePageHide);
+      pushPresence(false);
+    };
+  }, [
+    authReady,
+    userProfile.uid,
+    userProfile.username,
+    userProfile.isGuest,
+    userProfile.isPrivate,
+    userProfile.privacySettings?.showOnlineStatus,
+    userProfile.privacySettings?.showLastSeen,
+    userProfile.privacySettings?.activityVisibility,
+  ]);
 
   // Real-time following list, incoming follow requests, and sent follow requests for logged-in user
   useEffect(() => {
@@ -716,6 +1087,16 @@ export default function App() {
     [privateUsernames]
   );
 
+  const followersOnlyUsernamesSet = React.useMemo(
+    () => new Set<string>(followersOnlyUsernames),
+    [followersOnlyUsernames]
+  );
+
+  const onlyMeUsernamesSet = React.useMemo(
+    () => new Set<string>(onlyMeUsernames),
+    [onlyMeUsernames]
+  );
+
   const sentFollowRequestSet = React.useMemo(
     () => new Set<string>(sentFollowRequestUsernames),
     [sentFollowRequestUsernames]
@@ -730,7 +1111,10 @@ export default function App() {
     if (!isGuestNow && userProfile.username === clean) {
       return false;
     }
-    if (!privateUsernamesSet.has(clean)) {
+    if (onlyMeUsernamesSet.has(clean)) {
+      return true;
+    }
+    if (!privateUsernamesSet.has(clean) && !followersOnlyUsernamesSet.has(clean)) {
       return false;
     }
     if (!isGuestNow && (userProfile.followingList || []).includes(clean)) {
@@ -792,12 +1176,22 @@ export default function App() {
     });
 
     const expiryTimer = window.setInterval(() => {
-      setStoryNowTick(Date.now());
+      if (document.visibilityState === 'visible') {
+        setStoryNowTick(Date.now());
+      }
     }, 60000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setStoryNowTick(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
       unsubscribe();
       clearInterval(expiryTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, [authReady, hasEnteredApp]);
 
@@ -877,10 +1271,15 @@ export default function App() {
           const dbComments = commentsByReel[r.id];
           if (!dbComments || dbComments.length === 0) return r;
           const merged = mergeCommentsList(dbComments, r.commentsList);
+          const rawExistingCount = /^\d+$/.test(r.comments || '') ? Number(r.comments) : null;
+          const nextCommentsStr =
+            rawExistingCount !== null
+              ? String(dbComments.length < 20 ? merged.length : Math.max(rawExistingCount, merged.length))
+              : r.comments;
           return {
             ...r,
             commentsList: merged,
-            comments: /^\d+$/.test(r.comments || '') ? String(merged.length) : r.comments,
+            comments: nextCommentsStr,
           };
         })
       );
@@ -890,10 +1289,15 @@ export default function App() {
         const dbComments = commentsByReel[prev.id];
         if (!dbComments || dbComments.length === 0) return prev;
         const merged = mergeCommentsList(dbComments, prev.commentsList);
+        const rawExistingCount = /^\d+$/.test(prev.comments || '') ? Number(prev.comments) : null;
+        const nextCommentsStr =
+          rawExistingCount !== null
+            ? String(dbComments.length < 20 ? merged.length : Math.max(rawExistingCount, merged.length))
+            : prev.comments;
         return {
           ...prev,
           commentsList: merged,
-          comments: /^\d+$/.test(prev.comments || '') ? String(merged.length) : prev.comments,
+          comments: nextCommentsStr,
         };
       });
     };
@@ -917,10 +1321,15 @@ export default function App() {
           prev.map((r) => {
             if (r.id !== reelId) return r;
             const merged = mergeCommentsList(dbComments, r.commentsList);
+            const rawExistingCount = /^\d+$/.test(r.comments || '') ? Number(r.comments) : null;
+            const nextCommentsStr =
+              rawExistingCount !== null
+                ? String(dbComments.length < 20 ? merged.length : Math.max(rawExistingCount, merged.length))
+                : r.comments;
             return {
               ...r,
               commentsList: merged,
-              comments: /^\d+$/.test(r.comments || '') ? String(merged.length) : r.comments,
+              comments: nextCommentsStr,
             };
           })
         );
@@ -928,10 +1337,15 @@ export default function App() {
         setSelectedVideo((prev) => {
           if (!prev || prev.id !== reelId) return prev;
           const merged = mergeCommentsList(dbComments, prev.commentsList);
+          const rawExistingCount = /^\d+$/.test(prev.comments || '') ? Number(prev.comments) : null;
+          const nextCommentsStr =
+            rawExistingCount !== null
+              ? String(dbComments.length < 20 ? merged.length : Math.max(rawExistingCount, merged.length))
+              : prev.comments;
           return {
             ...prev,
             commentsList: merged,
-            comments: /^\d+$/.test(prev.comments || '') ? String(merged.length) : prev.comments,
+            comments: nextCommentsStr,
           };
         });
       },
@@ -947,6 +1361,7 @@ export default function App() {
       setToastMessage(null);
     }, 4000);
   };
+  showToastRef.current = showToast;
 
   // 🎲 WEIGHTED SPIN LOGIC: 80% (10 to 50) | 20% (60 to 100)
   const handleSpinWin = (win: number) => {
@@ -1058,6 +1473,10 @@ export default function App() {
     userChangedLanguageLocallyRef.current = false;
     setUserProfile(EMPTY_PROFILE);
     setNotifications([]);
+    setOlderNotifications([]);
+    setNotificationsCursor(null);
+    setNotificationsHasMore(false);
+    setOpenCommentsOnReelOpen(false);
     setBlockedUsers([]);
     setBlockedByUsernames([]);
     setIncomingFollowRequests([]);
@@ -1090,19 +1509,30 @@ export default function App() {
       return;
     }
 
-    const targetReel = reels.find((r) => r.id === reelId);
+    const targetReel =
+      reels.find((r) => r.id === reelId) ||
+      (selectedVideo?.id === reelId ? selectedVideo : undefined);
     if (!targetReel) return;
 
-    const nextIsLiked = !targetReel.isLiked;
+    if (reelLikeInFlightRef.current.has(reelId)) return;
+    reelLikeInFlightRef.current.add(reelId);
+
+    const prevIsLiked = Boolean(targetReel.isLiked);
+    const prevLikesCount = Math.max(0, targetReel.likesCount || 0);
+    const prevFormattedLikes = targetReel.likes;
+    const prevIsDisliked = Boolean(targetReel.isDisliked);
+    const prevDislikesCount = Math.max(0, targetReel.dislikesCount || 0);
+
+    const nextIsLiked = !prevIsLiked;
     const nextLikesCount = nextIsLiked
-      ? targetReel.likesCount + 1
-      : Math.max(0, targetReel.likesCount - 1);
+      ? prevLikesCount + 1
+      : Math.max(0, prevLikesCount - 1);
     const formattedLikes = formatCompactCount(nextLikesCount);
 
-    const shouldRemoveDislike = nextIsLiked && Boolean(targetReel.isDisliked);
+    const shouldRemoveDislike = nextIsLiked && prevIsDisliked;
     const nextDislikesCount = shouldRemoveDislike
-      ? Math.max(0, (targetReel.dislikesCount || 0) - 1)
-      : targetReel.dislikesCount;
+      ? Math.max(0, prevDislikesCount - 1)
+      : prevDislikesCount;
 
     setReels((prev) =>
       prev.map((r) =>
@@ -1135,13 +1565,62 @@ export default function App() {
       );
     }
 
-    void toggleReelLikeInFirebase(
+    toggleReelLikeInFirebase(
       targetReel,
       userProfile.uid,
       nextIsLiked,
       nextLikesCount,
       formattedLikes
-    );
+    )
+      .then((res) => {
+        if (!res) return;
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? { ...r, isLiked: res.isLiked, likesCount: res.likesCount, likes: res.likes }
+              : r
+          )
+        );
+        setSelectedVideo((prev) =>
+          prev && prev.id === reelId
+            ? { ...prev, isLiked: res.isLiked, likesCount: res.likesCount, likes: res.likes }
+            : prev
+        );
+      })
+      .catch(() => {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? {
+                  ...r,
+                  isLiked: prevIsLiked,
+                  likesCount: prevLikesCount,
+                  likes: prevFormattedLikes,
+                  ...(shouldRemoveDislike
+                    ? { isDisliked: prevIsDisliked, dislikesCount: prevDislikesCount }
+                    : {}),
+                }
+              : r
+          )
+        );
+        setSelectedVideo((prev) =>
+          prev && prev.id === reelId
+            ? {
+                ...prev,
+                isLiked: prevIsLiked,
+                likesCount: prevLikesCount,
+                likes: prevFormattedLikes,
+                ...(shouldRemoveDislike
+                  ? { isDisliked: prevIsDisliked, dislikesCount: prevDislikesCount }
+                  : {}),
+              }
+            : prev
+        );
+        showToast(t.common.error, 'लाइक सेव नहीं हो सका। कृपया दोबारा प्रयास करें।');
+      })
+      .finally(() => {
+        reelLikeInFlightRef.current.delete(reelId);
+      });
 
     if (shouldRemoveDislike) {
       void toggleReelDislikeInFirebase(
@@ -1160,6 +1639,11 @@ export default function App() {
         reel: targetReel,
       });
     }
+
+    recordRecommendationSignal({
+      type: nextIsLiked ? 'like' : 'unlike',
+      reel: targetReel,
+    });
   };
 
   const handleToggleSave = (reelId: string) => {
@@ -1183,6 +1667,13 @@ export default function App() {
     );
 
     void toggleSavedReelInFirebase(reelId, userProfile.uid, nextIsSaved);
+
+    if (targetReel) {
+      recordRecommendationSignal({
+        type: nextIsSaved ? 'save' : 'unsave',
+        reel: targetReel,
+      });
+    }
   };
 
   const handleToggleFollow = async (username: string) => {
@@ -1288,6 +1779,10 @@ export default function App() {
         actor: userProfile,
         targetUsername: username,
       });
+      recordRecommendationSignal({
+        type: 'follow',
+        creatorUsername: username,
+      });
     }
   };
 
@@ -1364,17 +1859,69 @@ export default function App() {
       );
     }
 
+    const prevCommentsStr = targetReel?.comments;
+
     if (targetReel) {
-      void saveReelCommentToFirebase(targetReel, newComment, userProfile.uid, nextCommentsStr);
+      saveReelCommentToFirebase(targetReel, newComment, userProfile.uid, nextCommentsStr)
+        .then((res) => {
+          if (res?.comments !== undefined) {
+            setReels((prev) =>
+              prev.map((r) => (r.id === reelId ? { ...r, comments: res.comments! } : r))
+            );
+            setSelectedVideo((prev) =>
+              prev && prev.id === reelId ? { ...prev, comments: res.comments! } : prev
+            );
+          }
+        })
+        .catch(() => {
+          setReels((prev) =>
+            prev.map((r) =>
+              r.id === reelId
+                ? {
+                    ...r,
+                    commentsList: (r.commentsList || []).filter((c) => c.id !== newComment.id),
+                    ...(prevCommentsStr !== undefined ? { comments: prevCommentsStr } : {}),
+                  }
+                : r
+            )
+          );
+          setSelectedVideo((prev) =>
+            prev && prev.id === reelId
+              ? {
+                  ...prev,
+                  commentsList: (prev.commentsList || []).filter((c) => c.id !== newComment.id),
+                  ...(prevCommentsStr !== undefined ? { comments: prevCommentsStr } : {}),
+                }
+              : prev
+          );
+          showToast(t.common.error, 'कमेंट सेव नहीं हो सका। कृपया दोबारा प्रयास करें।');
+        });
+      recordRecommendationSignal({
+        type: 'comment',
+        reel: targetReel,
+      });
+      const excludeForMentions: string[] = [];
       if (targetReel.user !== userProfile.username) {
+        excludeForMentions.push(targetReel.user);
         void createUserNotificationInFirebase({
           type: 'comment',
           actor: userProfile,
           targetUsername: targetReel.user,
           reel: targetReel,
+          commentId: newComment.id,
           commentText: cleanText,
+          targetType: 'comment',
         });
       }
+      void notifyMentionedUsersInFirebase({
+        text: cleanText,
+        actor: userProfile,
+        reel: targetReel,
+        commentId: newComment.id,
+        mentionSource: 'comment',
+        sourceId: newComment.id,
+        excludeUsernames: excludeForMentions,
+      });
     }
 
     showToast(t.toasts.commentPostedTitle, t.toasts.commentPostedDesc(selectedVideo?.user || 'reel'));
@@ -1391,30 +1938,74 @@ export default function App() {
       (selectedVideo?.id === reelId ? selectedVideo : undefined);
     if (!targetReel) return;
 
-    const nextIsLiked = !comment.isLiked;
-    const nextLikesCount = Math.max(0, (comment.likes || 0) + (nextIsLiked ? 1 : -1));
+    const lockKey = `${reelId}:${comment.id}`;
+    if (commentLikeInFlightRef.current.has(lockKey)) return;
+    commentLikeInFlightRef.current.add(lockKey);
 
-    const updateComments = (list: ReelComment[] = []) =>
+    const prevIsLiked = Boolean(comment.isLiked);
+    const prevLikes = Math.max(0, comment.likes || 0);
+    const nextIsLiked = !prevIsLiked;
+    const nextLikesCount = Math.max(0, prevLikes + (nextIsLiked ? 1 : -1));
+
+    const updateComments = (list: ReelComment[] = [], liked: boolean, likes: number) =>
       list.map((c) =>
         c.id === comment.id
-          ? { ...c, isLiked: nextIsLiked, likes: nextLikesCount }
+          ? { ...c, isLiked: liked, likes }
           : c
       );
 
     setReels((prev) =>
-      prev.map((r) => (r.id === reelId ? { ...r, commentsList: updateComments(r.commentsList) } : r))
+      prev.map((r) =>
+        r.id === reelId
+          ? { ...r, commentsList: updateComments(r.commentsList, nextIsLiked, nextLikesCount) }
+          : r
+      )
     );
     setSelectedVideo((prev) =>
-      prev && prev.id === reelId ? { ...prev, commentsList: updateComments(prev.commentsList) } : prev
+      prev && prev.id === reelId
+        ? { ...prev, commentsList: updateComments(prev.commentsList, nextIsLiked, nextLikesCount) }
+        : prev
     );
 
-    void toggleCommentLikeInFirebase(
+    toggleCommentLikeInFirebase(
       targetReel,
       comment,
       userProfile.uid,
       nextIsLiked,
       nextLikesCount
-    );
+    )
+      .then((res) => {
+        if (!res) return;
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? { ...r, commentsList: updateComments(r.commentsList, res.isLiked, res.likes) }
+              : r
+          )
+        );
+        setSelectedVideo((prev) =>
+          prev && prev.id === reelId
+            ? { ...prev, commentsList: updateComments(prev.commentsList, res.isLiked, res.likes) }
+            : prev
+        );
+      })
+      .catch(() => {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? { ...r, commentsList: updateComments(r.commentsList, prevIsLiked, prevLikes) }
+              : r
+          )
+        );
+        setSelectedVideo((prev) =>
+          prev && prev.id === reelId
+            ? { ...prev, commentsList: updateComments(prev.commentsList, prevIsLiked, prevLikes) }
+            : prev
+        );
+      })
+      .finally(() => {
+        commentLikeInFlightRef.current.delete(lockKey);
+      });
   };
 
   const handleDeleteComment = (reelId: string, commentId: string) => {
@@ -1423,9 +2014,16 @@ export default function App() {
       return;
     }
 
+    const lockKey = `${reelId}:${commentId}`;
+    if (commentDeleteInFlightRef.current.has(lockKey)) return;
+    commentDeleteInFlightRef.current.add(lockKey);
+
     const targetReel =
       reels.find((r) => r.id === reelId) ||
       (selectedVideo?.id === reelId ? selectedVideo : undefined);
+
+    const prevCommentsList = targetReel?.commentsList || [];
+    const prevCommentsStr = targetReel?.comments;
 
     const nextCommentsStr =
       targetReel && /^\d+$/.test(targetReel.comments || '')
@@ -1455,7 +2053,43 @@ export default function App() {
         : prev
     );
 
-    void deleteReelCommentFromFirebase(reelId, commentId, nextCommentsStr);
+    deleteReelCommentFromFirebase(reelId, commentId, nextCommentsStr)
+      .then((res) => {
+        if (res?.comments !== undefined) {
+          setReels((prev) =>
+            prev.map((r) => (r.id === reelId ? { ...r, comments: res.comments! } : r))
+          );
+          setSelectedVideo((prev) =>
+            prev && prev.id === reelId ? { ...prev, comments: res.comments! } : prev
+          );
+        }
+      })
+      .catch(() => {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? {
+                  ...r,
+                  commentsList: prevCommentsList,
+                  ...(prevCommentsStr !== undefined ? { comments: prevCommentsStr } : {}),
+                }
+              : r
+          )
+        );
+        setSelectedVideo((prev) =>
+          prev && prev.id === reelId
+            ? {
+                ...prev,
+                commentsList: prevCommentsList,
+                ...(prevCommentsStr !== undefined ? { comments: prevCommentsStr } : {}),
+              }
+            : prev
+        );
+        showToast(t.common.error, 'कमेंट मिटाया नहीं जा सका। कृपया दोबारा प्रयास करें।');
+      })
+      .finally(() => {
+        commentDeleteInFlightRef.current.delete(lockKey);
+      });
   };
 
   const handleCommentRepliesCountChange = (
@@ -1548,49 +2182,197 @@ export default function App() {
         formattedLikes
       );
     }
+
+    recordRecommendationSignal({
+      type: nextDisliked ? 'dislike' : 'undislike',
+      reel: targetReel,
+    });
   };
 
-  // ⚠️ Report Reel & 7-Reports Auto-Hide
-  const handleReportReel = async (reelId: string, reason: string) => {
-    let isHidden = false;
-    setReels((prev) =>
-      prev.map((r) => {
-        if (r.id === reelId) {
-          const count = (r.reportsCount || 0) + 1;
-          const autoHide = count >= 7;
-          if (autoHide) isHidden = true;
-          return {
-            ...r,
-            reportsCount: count,
-            isAutoHidden: autoHide,
-          };
-        }
-        return r;
-      })
-    );
+  const handleShareReelSignal = useCallback(
+    (reelToShare: ReelItem) => {
+      if (!reelToShare?.id) return;
+      if (shareInFlightRef.current.has(reelToShare.id)) return;
+      shareInFlightRef.current.add(reelToShare.id);
 
-    if (selectedVideo && selectedVideo.id === reelId) {
-      setSelectedVideo((prev) => {
-        if (!prev) return null;
-        const count = (prev.reportsCount || 0) + 1;
-        return {
-          ...prev,
-          reportsCount: count,
-          isAutoHidden: count >= 7,
-        };
+      const baseCount =
+        typeof reelToShare.sharesCount === 'number' && Number.isFinite(reelToShare.sharesCount)
+          ? reelToShare.sharesCount
+          : Number.isFinite(Number(reelToShare.shares))
+          ? Math.max(0, Number(reelToShare.shares))
+          : 0;
+      const optimisticNext = baseCount + 1;
+      const formatted = formatCompactCount(optimisticNext);
+
+      setReels((prev) =>
+        prev.map((r) =>
+          r.id === reelToShare.id ? { ...r, sharesCount: optimisticNext, shares: formatted } : r
+        )
+      );
+      setSelectedVideo((prev) =>
+        prev && prev.id === reelToShare.id
+          ? { ...prev, sharesCount: optimisticNext, shares: formatted }
+          : prev
+      );
+
+      recordRecommendationSignal({ type: 'share', reel: reelToShare });
+      incrementReelShareInFirebase(reelToShare.id, baseCount)
+        .then((authoritativeCount) => {
+          if (authoritativeCount === null) return;
+          const authoritativeFormatted = formatCompactCount(authoritativeCount);
+          setReels((prev) =>
+            prev.map((r) =>
+              r.id === reelToShare.id
+                ? { ...r, sharesCount: authoritativeCount, shares: authoritativeFormatted }
+                : r
+            )
+          );
+          setSelectedVideo((prev) =>
+            prev && prev.id === reelToShare.id
+              ? { ...prev, sharesCount: authoritativeCount, shares: authoritativeFormatted }
+              : prev
+          );
+        })
+        .finally(() => {
+          setTimeout(() => {
+            shareInFlightRef.current.delete(reelToShare.id);
+          }, 500);
+        });
+    },
+    [recordRecommendationSignal]
+  );
+
+  const handleReportComment = async (params: {
+    reelId: string;
+    commentId: string;
+    replyId?: string;
+    targetUid?: string;
+    targetUsername: string;
+    text: string;
+    reason: string;
+  }): Promise<{ duplicate?: boolean; rateLimited?: boolean; waitSeconds?: number; error?: boolean }> => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return { error: true };
+    }
+
+    const compactTargetId = params.replyId
+      ? `${params.reelId.slice(-10)}_${params.commentId.slice(-14)}_${params.replyId.slice(-14)}`
+      : `${params.reelId.slice(-14)}_${params.commentId.slice(-24)}`;
+
+    try {
+      const result = await submitSafetyReportInFirebase({
+        targetType: 'comment',
+        targetId: compactTargetId,
+        targetUid: params.targetUid,
+        targetUsername: params.targetUsername,
+        reporterUid: userProfile.uid,
+        reporterUsername: userProfile.username,
+        reason: params.reason,
+        targetSnapshotText: params.text,
       });
+
+      if (result.rateLimited) {
+        showToast('कृपया थोड़ा रुकें', `दोबारा रिपोर्ट करने से पहले ${result.waitSeconds || 5} सेकंड प्रतीक्षा करें।`);
+        return { rateLimited: true, waitSeconds: result.waitSeconds };
+      }
+
+      if (result.duplicate) {
+        showToast('रिपोर्ट पहले से दर्ज है', 'आप पहले ही इस कमेंट की रिपोर्ट कर चुके हैं।');
+        return { duplicate: true };
+      }
+
+      showToast(t.toasts.reportSavedTitle, `@${params.targetUsername} के कमेंट की रिपोर्ट सुरक्षा टीम को भेज दी गई है।`);
+      return { duplicate: false };
+    } catch (err) {
+      console.warn('Failed to report comment in Firebase:', err);
+      showToast(t.common.error, 'रिपोर्ट सबमिट नहीं हो सकी। कृपया दोबारा प्रयास करें।');
+      return { error: true };
+    }
+  };
+
+  const handleNotInterestedReel = useCallback(
+    (targetReel: ReelItem) => {
+      if (!targetReel?.id) return;
+      recordRecommendationSignal({ type: 'not_interested', reel: targetReel }, true);
+      setRecommendationRankTick((t) => t + 1);
+    },
+    [recordRecommendationSignal]
+  );
+
+  const handleTrackReelWatch = useCallback(
+    (targetReel: ReelItem, watchSeconds: number, durationSeconds?: number) => {
+      if (!targetReel?.id) return;
+      recordRecommendationSignal({
+        type: 'watch',
+        reel: targetReel,
+        watchSeconds,
+        durationSeconds,
+      });
+    },
+    [recordRecommendationSignal]
+  );
+
+  // ⚠️ Report Reel & 7-Reports Auto-Hide (Duplicate & Rate-Limit Safe)
+  const handleReportReel = async (reelId: string, reason: string) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return;
     }
 
     try {
-      await reportReelInFirebase(reelId, userProfile.uid || 'anonymous', reason);
+      const result = await reportReelInFirebase(
+        reelId,
+        userProfile.uid,
+        reason,
+        userProfile.username
+      );
+
+      if (result.rateLimited) {
+        const waitSec = result.waitSeconds || 5;
+        showToast('कृपया थोड़ा रुकें', `दोबारा रिपोर्ट करने से पहले ${waitSec} सेकंड प्रतीक्षा करें।`);
+        return;
+      }
+
+      if (result.duplicate) {
+        showToast('रिपोर्ट पहले से दर्ज है', 'आप पहले ही इसकी रिपोर्ट कर चुके हैं। हमारी टीम इसकी जाँच कर रही है।');
+        return;
+      }
+
+      if (result.reportsCount > 0) {
+        setReels((prev) =>
+          prev.map((r) =>
+            r.id === reelId
+              ? {
+                  ...r,
+                  reportsCount: result.reportsCount,
+                  isAutoHidden: result.isAutoHidden,
+                }
+              : r
+          )
+        );
+
+        if (selectedVideo && selectedVideo.id === reelId) {
+          setSelectedVideo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  reportsCount: result.reportsCount,
+                  isAutoHidden: result.isAutoHidden,
+                }
+              : null
+          );
+        }
+      }
+
+      if (result.isAutoHidden) {
+        showToast(t.toasts.reportSafetyTitle, t.toasts.reportSafetyDesc);
+      } else {
+        showToast(t.toasts.reportSavedTitle, t.toasts.reportSavedDesc);
+      }
     } catch (err) {
       console.warn('Could not record report in Firebase:', err);
-    }
-
-    if (isHidden) {
-      showToast(t.toasts.reportSafetyTitle, t.toasts.reportSafetyDesc);
-    } else {
-      showToast(t.toasts.reportSavedTitle, t.toasts.reportSavedDesc);
+      showToast(t.common.error, 'रिपोर्ट सबमिट नहीं हो सकी। कृपया दोबारा प्रयास करें।');
     }
   };
 
@@ -1665,6 +2447,19 @@ export default function App() {
       setAuthModalOpen(true);
       return;
     }
+    if (
+      !newReel.videoUrl ||
+      isDisallowedLocalMediaUrl(newReel.videoUrl) ||
+      isDisallowedLocalMediaUrl(newReel.posterUrl)
+    ) {
+      showToast(
+        language === 'hi' ? 'अपलोड विफल' : 'Upload Failed',
+        language === 'hi'
+          ? 'मीडिया Cloudinary पर अपलोड नहीं हुआ, इसलिए Firebase में कुछ सेव नहीं किया गया।'
+          : 'Media was not uploaded to Cloudinary, so nothing was saved to Firebase.'
+      );
+      return;
+    }
     const reelWithTimestamp: ReelItem = {
       ...newReel,
       title: enforceHashtagLimit(newReel.title || '').text,
@@ -1710,6 +2505,13 @@ export default function App() {
       await saveReelToFirebase(reelWithTimestamp, reelWithTimestamp.cloudinary);
       if (isRealUser) {
         await updateUserPostsCountInFirebase(userProfile, nextPostsCount);
+        void notifyMentionedUsersInFirebase({
+          text: reelWithTimestamp.title || '',
+          actor: userProfile,
+          reel: reelWithTimestamp,
+          mentionSource: format === 'Post' ? 'post' : 'reel',
+          sourceId: reelWithTimestamp.id,
+        });
       }
     } catch (err) {
       console.warn('Firebase persist warning:', err);
@@ -1750,6 +2552,7 @@ export default function App() {
         .filter((s) => {
           if (s.userId === myUid || s.id === myUid) return false;
           if (allBlockedUsernamesSet.has(s.username)) return false;
+          if (mutedStoryUsernamesSet.has(s.username)) return false;
           if (isPrivateRestrictedCreator(s.username)) return false;
           if (!followingSet.has(s.username)) return false;
           return filterActiveStorySlides(s.slides, storyNowTick).length > 0;
@@ -1866,6 +2669,11 @@ export default function App() {
         onProgress: (pct) => setDirectStoryUploadProgress(pct),
       });
 
+      const verifiedStoryUrl = cloudResult.optimizedUrl || cloudResult.secureUrl;
+      if (!isValidCloudinaryMediaUrl(verifiedStoryUrl)) {
+        throw new Error('Cloudinary did not return a valid media URL');
+      }
+
       const now = Date.now();
       const videoDurationSec =
         isVideo && typeof cloudResult.duration === 'number' && cloudResult.duration > 0
@@ -1874,16 +2682,26 @@ export default function App() {
           ? Math.min(30, Math.max(5, Math.round(detectedDurationSec)))
           : 5;
 
+      const resolvedCloudinary =
+        isVideo && !cloudResult.thumbnailUrl
+          ? {
+              ...cloudResult,
+              thumbnailUrl: getCloudinaryVideoThumbnailUrl(verifiedStoryUrl) || '',
+            }
+          : cloudResult;
+
       const newSlide: StorySlide = {
-        id: `slide-${now}`,
-        mediaUrl: cloudResult.optimizedUrl || cloudResult.secureUrl,
+        id: `slide-${now}-${Math.random().toString(36).slice(2, 7)}`,
+        mediaUrl: verifiedStoryUrl,
         mediaType: isVideo ? 'video' : 'image',
         duration: videoDurationSec,
         createdAt: 'Just now',
         timestamp: now,
         expiresAt: now + STORY_TTL_MS,
-        cloudinary: cloudResult,
+        cloudinary: resolvedCloudinary,
       };
+
+      await handleAddStorySlide(newSlide);
 
       playWinChime();
       try {
@@ -1896,8 +2714,6 @@ export default function App() {
       } catch {
         // fallback if confetti unavailable
       }
-
-      await handleAddStorySlide(newSlide);
     } catch (err) {
       console.warn('Direct story upload error:', err);
       showToast(
@@ -1944,21 +2760,214 @@ export default function App() {
     void markStorySeenInFirebase(myUid, story.id, latestTs);
   };
 
-  const handleAddStorySlide = async (slide: StorySlide) => {
-    if (isGuestUser || !myUid) {
-      showToast('लॉगिन करें', 'स्टोरी लगाने के लिए कृपया पहले लॉगिन करें।');
+  // Automatically prune owner's expired (>24h) story slides from Firestore while keeping Archive & Highlights permanent
+  useEffect(() => {
+    if (!authReady || isGuestUser || !myUid) {
+      if (!myUid) {
+        prunedStoryUidRef.current = null;
+        recordedStorySlideViewsRef.current.clear();
+      }
       return;
     }
 
+    const myCurrentSlides = myDbStory?.slides || [];
+    const hasExpiredSlide =
+      myCurrentSlides.length > 0 &&
+      filterActiveStorySlides(myCurrentSlides, storyNowTick).length < myCurrentSlides.length;
+
+    if (prunedStoryUidRef.current === myUid && !hasExpiredSlide) {
+      return;
+    }
+    prunedStoryUidRef.current = myUid;
+    void pruneOwnerExpiredStoriesInFirebase(myUid);
+  }, [authReady, isGuestUser, myUid, myDbStory, storyNowTick]);
+
+  const handleRecordStorySlideView = useCallback(
+    (story: StoryItem, slideId: string) => {
+      if (isGuestUser || !myUid || !story?.id || !slideId) return;
+      if (story.id === myUid || story.userId === myUid) return;
+
+      const dedupeKey = `${story.id}:${slideId}`;
+      if (recordedStorySlideViewsRef.current.has(dedupeKey)) return;
+      recordedStorySlideViewsRef.current.add(dedupeKey);
+
+      const profile = userProfileRef.current;
+      void recordStoryViewInFirebase({
+        storyId: story.id,
+        viewerUid: myUid,
+        viewerUsername: profile.username || profile.name || 'user',
+        viewerAvatar: profile.avatarUrl || '',
+        slideId,
+        latestSlideTs: getLatestSlideTimestamp(story.slides),
+      });
+    },
+    [isGuestUser, myUid]
+  );
+
+  const handleSaveHighlights = useCallback(
+    async (nextHighlights: ProfileHighlight[]): Promise<ProfileHighlight[]> => {
+      if (isGuestUser || !myUid) {
+        showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
+        throw new Error('unauthorized');
+      }
+
+      const prevHighlights = userProfileRef.current.highlights || [];
+      setUserProfile((prev) => ({ ...prev, highlights: nextHighlights }));
+
+      try {
+        const saved = await saveUserHighlightsToFirebase(
+          userProfileRef.current,
+          nextHighlights
+        );
+        setUserProfile((prev) => ({ ...prev, highlights: saved }));
+        return saved;
+      } catch (err) {
+        setUserProfile((prev) => ({ ...prev, highlights: prevHighlights }));
+        console.warn('Failed to save highlights to Firebase:', err);
+        showToast(
+          language === 'hi' ? 'त्रुटि' : 'Error',
+          language === 'hi'
+            ? 'हाइलाइट सेव करने में समस्या आई।'
+            : 'Could not save highlight. Please try again.'
+        );
+        throw err;
+      }
+    },
+    [isGuestUser, myUid, language, t.common.loginRequiredTitle, t.toasts.storyLoginDesc]
+  );
+
+  const handleSaveSlideToHighlight = useCallback(
+    async (slide: StorySlide) => {
+      if (isGuestUser || !myUid) {
+        showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
+        return;
+      }
+      if (!slide?.mediaUrl || slide.mediaUrl.startsWith('blob:') || slide.mediaUrl.startsWith('data:')) {
+        showToast(
+          language === 'hi' ? 'त्रुटि' : 'Error',
+          language === 'hi'
+            ? 'केवल अपलोड की गई स्टोरी ही हाइलाइट में सेव हो सकती है।'
+            : 'Only uploaded stories can be saved to Highlights.'
+        );
+        return;
+      }
+
+      const currentHighlights = Array.isArray(userProfileRef.current.highlights)
+        ? userProfileRef.current.highlights
+        : [];
+      const alreadySaved = currentHighlights.some((h) =>
+        (h.slides || []).some((s) => s.id === slide.id || s.mediaUrl === slide.mediaUrl)
+      );
+      if (alreadySaved) {
+        showToast(
+          language === 'hi' ? 'पहले से सेव है' : 'Already Saved',
+          language === 'hi'
+            ? 'यह स्टोरी पहले से आपकी प्रोफाइल हाइलाइट में है।'
+            : 'This story is already saved in your Profile Highlights.'
+        );
+        return;
+      }
+
+      const derivedThumb =
+        slide.mediaType === 'video'
+          ? slide.cloudinary?.thumbnailUrl || getCloudinaryVideoThumbnailUrl(slide.mediaUrl)
+          : undefined;
+      const cleanSlide: StorySlide = {
+        ...slide,
+        ...(slide.cloudinary
+          ? {
+              cloudinary: derivedThumb
+                ? { ...slide.cloudinary, thumbnailUrl: derivedThumb }
+                : slide.cloudinary,
+            }
+          : derivedThumb
+          ? {
+              cloudinary: {
+                publicId: slide.id,
+                secureUrl: slide.mediaUrl,
+                optimizedUrl: slide.mediaUrl,
+                thumbnailUrl: derivedThumb,
+                resourceType: 'video',
+                format: 'mp4',
+                bytes: 0,
+                width: 1080,
+                height: 1920,
+                duration: typeof slide.duration === 'number' ? slide.duration : 5,
+              },
+            }
+          : {}),
+      };
+
+      const defaultTitle = language === 'hi' ? 'हाइलाइट्स' : 'Highlights';
+      const targetIdx = currentHighlights.findIndex((h) => {
+        const lower = (h.title || '').trim().toLowerCase();
+        return lower === 'highlights' || lower === 'highlight' || h.title === 'हाइलाइट्स';
+      });
+
+      let nextHighlights: ProfileHighlight[];
+      if (targetIdx >= 0) {
+        const existing = currentHighlights[targetIdx];
+        const updated: ProfileHighlight = {
+          ...existing,
+          slides: [cleanSlide, ...(existing.slides || [])],
+        };
+        nextHighlights = currentHighlights.map((h, idx) =>
+          idx === targetIdx ? updated : h
+        );
+      } else {
+        const coverUrl =
+          cleanSlide.mediaType === 'video'
+            ? derivedThumb || cleanSlide.mediaUrl
+            : cleanSlide.mediaUrl;
+        const newHighlight: ProfileHighlight = {
+          id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: defaultTitle,
+          image: coverUrl,
+          coverType: cleanSlide.mediaType === 'video' ? 'video' : 'image',
+          slides: [cleanSlide],
+          createdAt: Date.now(),
+        };
+        nextHighlights = [newHighlight, ...currentHighlights];
+      }
+
+      await handleSaveHighlights(nextHighlights);
+      showToast(
+        language === 'hi' ? 'हाइलाइट में सेव हुआ! ✨' : 'Saved to Highlights! ✨',
+        language === 'hi'
+          ? 'यह स्टोरी अब आपकी प्रोफाइल पर स्थायी रूप से दिखेगी।'
+          : 'This story is now permanently saved on your profile.'
+      );
+    },
+    [isGuestUser, myUid, language, handleSaveHighlights, t.common.loginRequiredTitle, t.toasts.storyLoginDesc]
+  );
+
+  const handleAddStorySlide = async (slide: StorySlide) => {
+    if (isGuestUser || !myUid) {
+      showToast('लॉगिन करें', 'स्टोरी लगाने के लिए कृपया पहले लॉगिन करें।');
+      throw new Error('unauthorized');
+    }
+
     const now = Date.now();
+    const derivedThumb =
+      slide.mediaType === 'video'
+        ? slide.cloudinary?.thumbnailUrl || getCloudinaryVideoThumbnailUrl(slide.mediaUrl)
+        : undefined;
     const stampedSlide: StorySlide = {
       ...slide,
+      id: slide.id || `slide-${now}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: typeof slide.timestamp === 'number' && slide.timestamp > 0 ? slide.timestamp : now,
       expiresAt:
         typeof slide.expiresAt === 'number' && slide.expiresAt > 0
           ? slide.expiresAt
           : now + STORY_TTL_MS,
       createdAt: slide.createdAt || 'Just now',
+      ...(slide.cloudinary
+        ? {
+            cloudinary: derivedThumb
+              ? { ...slide.cloudinary, thumbnailUrl: derivedThumb }
+              : slide.cloudinary,
+          }
+        : {}),
     };
 
     const existingSlides = filterActiveStorySlides(myDbStory?.slides || [], now);
@@ -1971,6 +2980,11 @@ export default function App() {
       timestamp: stampedSlide.timestamp,
       slides: [stampedSlide, ...existingSlides],
     };
+
+    const prevStoriesSnapshot = firebaseStories;
+    const prevArchiveSnapshot = Array.isArray(userProfileRef.current.storyArchive)
+      ? userProfileRef.current.storyArchive
+      : [];
 
     setFirebaseStories((prev) => {
       const others = prev.filter((s) => s.id !== myUid && s.userId !== myUid);
@@ -1985,16 +2999,57 @@ export default function App() {
       ].slice(0, 50);
       return { ...prev, storyArchive: deduped };
     });
-    showToast('स्टोरी लग गई! ✨', 'आपकी स्टोरी Firebase में सेव हो गई है (24 घंटे तक दिखेगी)।');
 
     try {
       await Promise.all([
         saveStoryToFirebase(updatedStory),
         archiveUserStorySlideInFirebase(userProfileRef.current, stampedSlide),
       ]);
+      showToast('स्टोरी लग गई! ✨', 'आपकी स्टोरी Firebase में सेव हो गई है (24 घंटे तक दिखेगी)।');
     } catch (err) {
+      setFirebaseStories(prevStoriesSnapshot);
+      setUserProfile((prev) => ({ ...prev, storyArchive: prevArchiveSnapshot }));
       console.warn('Failed to save story to Firebase:', err);
       showToast('त्रुटि', 'स्टोरी सेव करने में समस्या आई।');
+      throw err;
+    }
+  };
+
+  const handleArchiveMySlide = async (storyId: string, slideId: string) => {
+    if (isGuestUser || !myUid) {
+      showToast('लॉगिन करें', 'लॉगिन करें');
+      return;
+    }
+
+    const targetStory = firebaseStories.find(
+      (s) => s.id === storyId && s.userId === myUid
+    );
+    const targetSlide = targetStory?.slides.find((sl) => sl.id === slideId);
+    if (!targetStory || !targetSlide || targetStory.userId !== myUid) {
+      return;
+    }
+
+    try {
+      await moveStorySlideToVaultInFirebase(userProfile, targetStory, targetSlide, 'archived');
+      const remainingSlides = targetStory.slides.filter((slide) => slide.id !== slideId);
+      const updatedStory: StoryItem = { ...targetStory, slides: remainingSlides };
+      setFirebaseStories((prev) =>
+        remainingSlides.length === 0
+          ? prev.filter((s) => s.id !== targetStory.id)
+          : prev.map((s) => (s.id === targetStory.id ? updatedStory : s))
+      );
+      showToast(
+        language === 'hi' ? 'आर्काइव हो गई' : 'Story Archived',
+        language === 'hi'
+          ? 'स्टोरी सुरक्षित बैकअप के साथ आर्काइव में चली गई है। आप इसे कभी भी Restore कर सकते हैं।'
+          : 'Story moved to Archive with safe backup. Restore it anytime.'
+      );
+    } catch (err) {
+      console.warn('Failed to archive story slide:', err);
+      showToast(
+        t.common.error,
+        language === 'hi' ? 'स्टोरी आर्काइव नहीं हो सकी। आपकी फ़ाइल सुरक्षित है।' : 'Could not archive story.'
+      );
     }
   };
 
@@ -2007,62 +3062,124 @@ export default function App() {
     const targetStory = firebaseStories.find(
       (s) => s.id === storyId && s.userId === myUid
     );
-    if (!targetStory || targetStory.userId !== myUid) {
+    const targetSlide = targetStory?.slides.find((sl) => sl.id === slideId);
+    if (!targetStory || !targetSlide || targetStory.userId !== myUid) {
       return;
     }
 
-    const remainingSlides = targetStory.slides.filter((slide) => slide.id !== slideId);
-    const updatedStory: StoryItem = {
-      ...targetStory,
-      slides: remainingSlides,
-    };
-
-    setFirebaseStories((prev) => {
-      if (remainingSlides.length === 0) {
-        return prev.filter((s) => s.id !== targetStory.id);
-      }
-      return prev.map((s) => (s.id === targetStory.id ? updatedStory : s));
-    });
-    showToast('स्टोरी हटाई गई', 'आपकी स्टोरी सफलतापूर्वक हटा दी गई है।');
-
     try {
-      await saveStoryToFirebase(updatedStory);
+      await moveStorySlideToVaultInFirebase(userProfile, targetStory, targetSlide, 'deleted');
+      const remainingSlides = targetStory.slides.filter((slide) => slide.id !== slideId);
+      const updatedStory: StoryItem = {
+        ...targetStory,
+        slides: remainingSlides,
+      };
+
+      setFirebaseStories((prev) => {
+        if (remainingSlides.length === 0) {
+          return prev.filter((s) => s.id !== targetStory.id);
+        }
+        return prev.map((s) => (s.id === targetStory.id ? updatedStory : s));
+      });
+      setUserProfile((prev) => ({
+        ...prev,
+        storyArchive: (prev.storyArchive || []).filter((s) => s.id !== slideId),
+      }));
+      showToast(
+        language === 'hi' ? 'Recently Deleted में भेजा गया' : 'Moved to Recently Deleted',
+        language === 'hi'
+          ? 'आपकी स्टोरी 30 दिनों तक सुरक्षित है। इसे कभी भी Restore करें। Cloudinary फ़ाइल सुरक्षित है।'
+          : 'Story saved for 30 days in Recently Deleted. Cloudinary file stays safe.'
+      );
     } catch (err) {
-      console.warn('Failed to delete story slide from Firebase:', err);
+      console.warn('Failed to move story slide to Recently Deleted:', err);
+      showToast(
+        t.common.error,
+        language === 'hi' ? 'बैकअप सत्यापित न होने से स्टोरी हटाई नहीं गई।' : 'Backup verification failed; story was kept.'
+      );
     }
   };
 
-  // Filter reels for For You vs Following (7-Reports Auto-Hide, Deactivated/Pending-Deletion & Block Rules)
-  const filteredReels = reels.filter((r) => {
-    // 7+ reports auto-hide rule: automatically hidden from public discovery
-    if (r.isAutoHidden || (r.reportsCount && r.reportsCount >= 7)) {
-      return false;
-    }
-    if (r.isAccountHidden && (isGuestUser || r.user !== userProfile.username)) {
-      return false;
-    }
-    if (allBlockedUsernamesSet.has(r.user)) {
-      return false;
-    }
-    if (isPrivateRestrictedCreator(r.user)) {
-      return false;
-    }
+  // Filter & rank reels for For You (Smart Recommendation Algorithm) vs Following (chronological)
+  const eligibleReels = React.useMemo(
+    () =>
+      reels.filter((r) => {
+        // 7+ reports auto-hide rule: automatically hidden from public discovery
+        if (r.isAutoHidden || (r.reportsCount && r.reportsCount >= 7)) {
+          return false;
+        }
+        if (r.isArchived || r.isDeleted) {
+          return false;
+        }
+        if (r.isAccountHidden && (isGuestUser || r.user !== userProfile.username)) {
+          return false;
+        }
+        if (allBlockedUsernamesSet.has(r.user)) {
+          return false;
+        }
+        if (mutedPostUsernamesSet.has(r.user)) {
+          return false;
+        }
+        if (isPrivateRestrictedCreator(r.user)) {
+          return false;
+        }
+        return true;
+      }),
+    [
+      reels,
+      isGuestUser,
+      userProfile.username,
+      allBlockedUsernamesSet,
+      mutedPostUsernamesSet,
+      isPrivateRestrictedCreator,
+    ]
+  );
+
+  const recommendedForYouReels = React.useMemo(() => {
+    const forYouCandidates = eligibleReels.filter(
+      (r) => r.category === 'foryou' || r.category === 'both'
+    );
+    const searchHistory = loadSearchHistory(userProfile.uid);
+    return rankReelsForYou(
+      forYouCandidates,
+      {
+        profile: recommendationProfileRef.current,
+        followingList: userProfile.followingList,
+        searchHistory,
+        sessionSeenReelIds: sessionSeenReelIdsRef.current,
+        currentUsername: userProfile.username,
+      },
+      {
+        hideNotInterested: true,
+        maxConsecutivePerCreator: 1,
+        emergingSlotInterval: 4,
+      }
+    );
+    // Re-rank on catalog changes, explicit feedback, or refresh tick — never jump while actively scrolling
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligibleReels, userProfile.uid, userProfile.followingList, userProfile.username, recommendationRankTick]);
+
+  const filteredReels = React.useMemo(() => {
     if (feedType === 'ForYou') {
-      return r.category === 'foryou' || r.category === 'both';
+      return recommendedForYouReels;
     }
     if (feedType === 'Following') {
-      return r.category === 'following' || r.isFollowing || r.category === 'both';
+      return eligibleReels.filter(
+        (r) => r.category === 'following' || r.isFollowing || r.category === 'both'
+      );
     }
-    return true;
-  });
+    return eligibleReels;
+  }, [feedType, recommendedForYouReels, eligibleReels]);
 
   const userReels = reels.filter(
     (r) =>
       !isGuestUser &&
+      !r.isArchived &&
+      !r.isDeleted &&
       Boolean(userProfile.username) &&
       (r.uid && userProfile.uid ? r.uid === userProfile.uid : r.user === userProfile.username)
   );
-  const savedReels = isGuestUser ? [] : reels.filter((r) => r.isSaved);
+  const savedReels = isGuestUser ? [] : reels.filter((r) => r.isSaved && !r.isArchived && !r.isDeleted);
 
   const creatorLikeItems: CreatorLikeContentItem[] = React.useMemo(() => {
     if (isGuestUser || !userProfile.username) return [];
@@ -2109,6 +3226,9 @@ export default function App() {
 
     const existingIds = new Set(reelsRef.current.map((r) => r.id));
     const newReels = freshReels.filter((r) => !existingIds.has(r.id));
+
+    flushRecommendationProfile();
+    setRecommendationRankTick((t) => t + 1);
 
     if (newReels.length === 0) {
       return 'no-new';
@@ -2216,7 +3336,7 @@ export default function App() {
     }
   };
 
-  const handleDeleteReel = async (
+  const handleArchiveReel = async (
     reelId: string
   ): Promise<{ success: boolean; error?: string }> => {
     const targetReel = reelsRef.current.find((r) => r.id === reelId) || selectedVideo;
@@ -2225,7 +3345,7 @@ export default function App() {
     }
 
     try {
-      await deleteReelAndAssociatedDataFromFirebase(reelId, userProfile.uid);
+      await moveReelOrPostToVaultInFirebase(userProfile, targetReel, 'archived');
 
       setReels((prev) => prev.filter((r) => r.id !== reelId));
       setFirebaseCreatorLikeItems((prev) => prev.filter((item) => item.id !== reelId));
@@ -2239,10 +3359,56 @@ export default function App() {
       }));
       await updateUserPostsCountInFirebase(userProfile, nextPostsCount);
 
-      showToast(t.toasts.reelDeletedTitle, t.toasts.reelDeletedDesc);
+      showToast(
+        language === 'hi' ? 'आर्काइव हो गया ✓' : 'Archived ✓',
+        language === 'hi'
+          ? 'आइटम सुरक्षित बैकअप के साथ आर्काइव में सेव है। Settings → Archive से कभी भी Restore करें।'
+          : 'Saved in Archive with safe backup. Restore anytime from Settings → Archive.'
+      );
       return { success: true };
     } catch (err) {
-      console.warn('Failed to delete reel from Firebase:', err);
+      console.warn('Failed to archive reel:', err);
+      showToast(
+        t.common.error,
+        language === 'hi' ? 'आर्काइव नहीं हो सका। आपकी फ़ाइल सुरक्षित है।' : 'Failed to archive item.'
+      );
+      return { success: false, error: t.toasts.reelDeleteError };
+    }
+  };
+
+  const handleDeleteReel = async (
+    reelId: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const targetReel = reelsRef.current.find((r) => r.id === reelId) || selectedVideo;
+    if (!targetReel || !isOwnerOfReel(targetReel) || !userProfile.uid) {
+      return { success: false, error: t.toasts.reelDeleteError };
+    }
+
+    try {
+      // Safe Instagram-style soft delete: verified lossless backup into Recently Deleted (30 days), Cloudinary untouched
+      await moveReelOrPostToVaultInFirebase(userProfile, targetReel, 'deleted');
+
+      setReels((prev) => prev.filter((r) => r.id !== reelId));
+      setFirebaseCreatorLikeItems((prev) => prev.filter((item) => item.id !== reelId));
+      setSelectedVideo((prev) => (prev && prev.id === reelId ? null : prev));
+      setShareSheetReel((prev) => (prev && prev.id === reelId ? null : prev));
+
+      const nextPostsCount = Math.max(0, (userProfile.postsCount || 0) - 1);
+      setUserProfile((prev) => ({
+        ...prev,
+        postsCount: Math.max(0, (prev.postsCount || 0) - 1),
+      }));
+      await updateUserPostsCountInFirebase(userProfile, nextPostsCount);
+
+      showToast(
+        language === 'hi' ? 'Recently Deleted में भेजा गया' : 'Moved to Recently Deleted',
+        language === 'hi'
+          ? '30 दिनों के लिए सुरक्षित है। Settings → Recently Deleted से Restore या Permanent Delete करें।'
+          : 'Saved for 30 days. Restore or delete forever from Settings → Recently Deleted.'
+      );
+      return { success: true };
+    } catch (err) {
+      console.warn('Failed to move reel to Recently Deleted:', err);
       showToast(t.common.error, t.toasts.reelDeleteError);
       return { success: false, error: t.toasts.reelDeleteError };
     }
@@ -2486,15 +3652,184 @@ export default function App() {
     }
   };
 
+  const handleMuteUser = async (target: {
+    username: string;
+    uid?: string;
+    name?: string;
+    avatarUrl?: string;
+  }) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return;
+    }
+    const targetUsername = (target.username || '').trim();
+    if (!targetUsername || targetUsername === userProfile.username) return;
+
+    const optimisticEntry: MutedUserEntry = {
+      ownerUid: userProfile.uid,
+      mutedUid: target.uid || '',
+      mutedUsername: targetUsername,
+      mutedName: target.name || targetUsername,
+      mutedAvatar: target.avatarUrl || '',
+      mutePosts: true,
+      muteStories: true,
+      mutedAt: Date.now(),
+    };
+    setMutedUsers((prev) => [optimisticEntry, ...prev.filter((m) => m.mutedUsername !== targetUsername)]);
+
+    try {
+      await muteUserInFirebase(userProfile, { ...target, mutePosts: true, muteStories: true });
+      showToast('अकाउंट म्यूट किया गया', `@${targetUsername} की पोस्ट और स्टोरी अब फ़ीड में नहीं दिखेंगी।`);
+    } catch (err) {
+      console.warn('Failed to mute user in Firebase:', err);
+      setMutedUsers((prev) => prev.filter((m) => m.mutedUsername !== targetUsername));
+      showToast(t.common.error, 'अकाउंट म्यूट नहीं हो सका।');
+    }
+  };
+
+  const handleUnmuteUser = async (targetUsername: string) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') return;
+    const clean = targetUsername.trim();
+    if (!clean) return;
+
+    const previous = mutedUsers;
+    setMutedUsers((prev) => prev.filter((m) => m.mutedUsername !== clean));
+
+    try {
+      await unmuteUserInFirebase(userProfile, clean);
+      showToast('अनम्यूट किया गया', `@${clean} की पोस्ट और स्टोरी फिर से दिखाई देंगी।`);
+    } catch (err) {
+      console.warn('Failed to unmute user in Firebase:', err);
+      setMutedUsers(previous);
+      showToast(t.common.error, 'अनम्यूट नहीं हो सका।');
+    }
+  };
+
+  const handleRestrictUser = async (target: {
+    username: string;
+    uid?: string;
+    name?: string;
+    avatarUrl?: string;
+  }) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return;
+    }
+    const targetUsername = (target.username || '').trim();
+    if (!targetUsername || targetUsername === userProfile.username) return;
+
+    const optimisticEntry: RestrictedUserEntry = {
+      ownerUid: userProfile.uid,
+      restrictedUid: target.uid || '',
+      restrictedUsername: targetUsername,
+      restrictedName: target.name || targetUsername,
+      restrictedAvatar: target.avatarUrl || '',
+      restrictedAt: Date.now(),
+    };
+    setRestrictedUsers((prev) => [
+      optimisticEntry,
+      ...prev.filter((r) => r.restrictedUsername !== targetUsername),
+    ]);
+
+    try {
+      await restrictUserInFirebase(userProfile, target);
+      showToast('अकाउंट सीमित किया गया', `@${targetUsername} के कमेंट्स और नोटिफिकेशन सीमित कर दिए गए हैं।`);
+    } catch (err) {
+      console.warn('Failed to restrict user in Firebase:', err);
+      setRestrictedUsers((prev) => prev.filter((r) => r.restrictedUsername !== targetUsername));
+      showToast(t.common.error, 'अकाउंट सीमित नहीं हो सका।');
+    }
+  };
+
+  const handleUnrestrictUser = async (targetUsername: string) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') return;
+    const clean = targetUsername.trim();
+    if (!clean) return;
+
+    const previous = restrictedUsers;
+    setRestrictedUsers((prev) => prev.filter((r) => r.restrictedUsername !== clean));
+
+    try {
+      await unrestrictUserInFirebase(userProfile, clean);
+      showToast('प्रतिबंध हटाया गया', `@${clean} अब सामान्य रूप से संपर्क कर सकता है।`);
+    } catch (err) {
+      console.warn('Failed to unrestrict user in Firebase:', err);
+      setRestrictedUsers(previous);
+      showToast(t.common.error, 'प्रतिबंध नहीं हटाया जा सका।');
+    }
+  };
+
+  const handleReportUser = async (
+    target: {
+      username: string;
+      uid?: string;
+      avatarUrl?: string;
+      bio?: string;
+    },
+    reason: string
+  ) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user') {
+      showToast(t.common.loginRequiredTitle, t.common.pleaseLogin);
+      return;
+    }
+    const targetUsername = (target.username || '').trim();
+    if (!targetUsername || targetUsername === userProfile.username) return;
+
+    try {
+      const result = await submitSafetyReportInFirebase({
+        targetType: 'user',
+        targetId: target.uid || targetUsername,
+        targetUid: target.uid,
+        targetUsername,
+        reporterUid: userProfile.uid,
+        reporterUsername: userProfile.username,
+        reason,
+        targetAvatarUrl: target.avatarUrl,
+        targetBio: target.bio,
+      });
+
+      if (result.rateLimited) {
+        showToast('कृपया थोड़ा रुकें', `दोबारा रिपोर्ट करने से पहले ${result.waitSeconds || 5} सेकंड प्रतीक्षा करें।`);
+        return;
+      }
+      if (result.duplicate) {
+        showToast('रिपोर्ट पहले से दर्ज है', 'आप पहले ही इस अकाउंट की रिपोर्ट कर चुके हैं।');
+        return;
+      }
+      showToast(t.toasts.reportSavedTitle, `@${targetUsername} की रिपोर्ट सुरक्षा टीम को भेज दी गई है।`);
+    } catch (err) {
+      console.warn('Failed to report user in Firebase:', err);
+      showToast(t.common.error, 'रिपोर्ट सबमिट नहीं हो सकी। कृपया दोबारा प्रयास करें।');
+    }
+  };
+
   const handleTogglePrivacy = async () => {
     if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user' || privacyUpdating) {
       return;
     }
     const nextIsPrivate = !userProfile.isPrivate;
+    const currentSettings = normalizePrivacySettings(
+      userProfile.privacySettings,
+      Boolean(userProfile.isPrivate)
+    );
+    const nextSettings: PrivacySettings = {
+      ...currentSettings,
+      requireFollowApproval: nextIsPrivate,
+      postsVisibility:
+        nextIsPrivate && currentSettings.postsVisibility === 'everyone'
+          ? 'followers'
+          : !nextIsPrivate && currentSettings.postsVisibility === 'followers'
+            ? 'everyone'
+            : currentSettings.postsVisibility,
+    };
     const targetProfile = userProfile;
     setPrivacyUpdating(true);
 
-    setUserProfile((prev) => ({ ...prev, isPrivate: nextIsPrivate }));
+    setUserProfile((prev) => ({
+      ...prev,
+      isPrivate: nextIsPrivate,
+      privacySettings: nextSettings,
+    }));
     setPrivateUsernames((prev) => {
       if (!targetProfile.username) return prev;
       if (nextIsPrivate) {
@@ -2504,7 +3839,10 @@ export default function App() {
     });
 
     try {
-      const { approvedCount } = await updateAccountPrivacyInFirebase(targetProfile, nextIsPrivate);
+      const { approvedCount } = await saveUserPrivacySettingsInFirebase(
+        targetProfile,
+        nextSettings
+      );
       if (!nextIsPrivate) {
         setIncomingFollowRequests([]);
         showToast(
@@ -2519,6 +3857,45 @@ export default function App() {
           'अब केवल आपके फ़ॉलोअर्स ही आपकी रीलें, पोस्ट और स्टोरी देख पाएँगे।'
         );
       }
+    } finally {
+      setPrivacyUpdating(false);
+    }
+  };
+
+  const handleUpdatePrivacySettings = async (nextRaw: PrivacySettings) => {
+    if (isGuestUser || !userProfile.uid || userProfile.uid === 'guest_user' || privacyUpdating) {
+      return;
+    }
+    const nextSettings = normalizePrivacySettings(nextRaw, nextRaw.requireFollowApproval);
+    const prevProfile = userProfile;
+    setPrivacyUpdating(true);
+
+    setUserProfile((prev) => ({
+      ...prev,
+      isPrivate: nextSettings.requireFollowApproval,
+      privacySettings: nextSettings,
+    }));
+    setPrivateUsernames((prev) => {
+      if (!prevProfile.username) return prev;
+      if (nextSettings.requireFollowApproval) {
+        return prev.includes(prevProfile.username) ? prev : [...prev, prevProfile.username];
+      }
+      return prev.filter((u) => u !== prevProfile.username);
+    });
+
+    try {
+      const { approvedCount } = await saveUserPrivacySettingsInFirebase(
+        prevProfile,
+        nextSettings
+      );
+      if (!nextSettings.requireFollowApproval && approvedCount > 0) {
+        setIncomingFollowRequests([]);
+      }
+      showToast('गोपनीयता सेव हुई', 'आपकी Privacy Settings Firebase में सुरक्षित सेव हो गईं।');
+    } catch (err) {
+      console.warn('Failed to save privacy settings:', err);
+      setUserProfile(prevProfile);
+      showToast(t.common.error, 'Privacy Settings सेव नहीं हो सकीं। कृपया पुनः प्रयास करें।');
     } finally {
       setPrivacyUpdating(false);
     }
@@ -2547,6 +3924,148 @@ export default function App() {
         prev.filter((r) => r.requesterUid !== req.requesterUid)
       );
       showToast('रिक्वेस्ट हटाई गई', `@${req.requesterUsername} की रिक्वेस्ट हटा दी गई।`);
+    }
+  };
+
+  const handleLoadOlderNotifications = async () => {
+    const uid = userProfile.uid;
+    if (!uid || isGuestUser || uid === 'guest_user' || !notificationsCursor || loadingOlderNotifications) {
+      return;
+    }
+    setLoadingOlderNotifications(true);
+    try {
+      const page = await getOlderNotificationsPageFromFirebase(uid, notificationsCursor, 25);
+      if (page.items.length > 0) {
+        setOlderNotifications((prev) => mergeAndSortNotifications(page.items, prev));
+      }
+      setNotificationsCursor(page.lastDoc);
+      setNotificationsHasMore(page.hasMore);
+    } finally {
+      setLoadingOlderNotifications(false);
+    }
+  };
+
+  const handleUpdateNotificationSettings = async (nextSettings: NotificationSettings) => {
+    const normalized = normalizeNotificationSettings(nextSettings);
+    const currentSnapshot = userProfileRef.current;
+    setUserProfile((prev) => ({
+      ...prev,
+      notificationSettings: normalized,
+    }));
+    await saveUserNotificationSettingsInFirebase(currentSnapshot, normalized);
+  };
+
+  const handleOpenActorProfileFromNotification = async (username: string, actorUid?: string) => {
+    setNotificationsVisible(false);
+    const cleanUsername = (username || '').trim();
+    if (!cleanUsername && !actorUid) return;
+    if (allBlockedUsernamesSet.has(cleanUsername)) return;
+    const resolved = await resolveFullUserProfileForNavigation({
+      uid: actorUid,
+      username: cleanUsername,
+      name: cleanUsername,
+      avatarUrl: '',
+    });
+    if (resolved) {
+      setSearchInitialUser(resolved);
+      setSearchVisible(true);
+    } else {
+      showToast(
+        language === 'hi' ? 'प्रोफ़ाइल नहीं मिली' : 'Profile not found',
+        language === 'hi'
+          ? `@${cleanUsername} अभी उपलब्ध नहीं है।`
+          : `@${cleanUsername} is not available right now.`
+      );
+    }
+  };
+
+  const handleMarkAllNotificationsRead = () => {
+    const uid = userProfile.uid;
+    if (!uid || isGuestUser || uid === 'guest_user') return;
+    const unreadIds = Array.from(
+      new Set([
+        ...visibleUnreadNotifications.map((n) => n.id),
+        ...unreadNotifications.filter((n) => !n.read).map((n) => n.id),
+        ...notifications.filter((n) => !n.read).map((n) => n.id),
+        ...olderNotifications.filter((n) => !n.read).map((n) => n.id),
+      ])
+    ).filter(Boolean);
+    if (unreadIds.length === 0) return;
+    const unreadSet = new Set(unreadIds);
+    setNotifications((prev) => prev.map((n) => (unreadSet.has(n.id) ? { ...n, read: true } : n)));
+    setUnreadNotifications((prev) => prev.filter((n) => !unreadSet.has(n.id)));
+    setOlderNotifications((prev) => prev.map((n) => (unreadSet.has(n.id) ? { ...n, read: true } : n)));
+    void markAllNotificationsReadInFirebase(uid, unreadIds);
+  };
+
+  const handleNotificationItemClick = async (n: NotificationItem) => {
+    const uid = userProfile.uid;
+    if (!n.read && uid && !isGuestUser && uid !== 'guest_user') {
+      setNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, read: true } : item)));
+      setUnreadNotifications((prev) => prev.filter((item) => item.id !== n.id));
+      setOlderNotifications((prev) => prev.map((item) => (item.id === n.id ? { ...item, read: true } : item)));
+      void markNotificationReadInFirebase(uid, n.id);
+    }
+
+    setNotificationsVisible(false);
+
+    if (n.type === 'safety_warning') {
+      return;
+    }
+
+    if (n.type === 'message') {
+      if (n.actorUid && !allBlockedUsernamesSet.has(n.actorUsername)) {
+        setMessagesInitialPeer({
+          uid: n.actorUid,
+          username: n.actorUsername,
+          name: n.actorName || n.actorUsername,
+          avatarUrl: n.actorAvatar || '',
+        });
+      } else {
+        setMessagesInitialPeer(null);
+      }
+      setMessagesVisible(true);
+      return;
+    }
+
+    if (n.type === 'follow' || n.type === 'follow_request' || !n.reelId) {
+      await handleOpenActorProfileFromNotification(n.actorUsername, n.actorUid);
+      return;
+    }
+
+    const shouldOpenComments =
+      n.type === 'comment' ||
+      n.type === 'reply' ||
+      n.targetType === 'comment' ||
+      n.targetType === 'reply';
+
+    let targetReel = reelsRef.current.find((r) => r.id === n.reelId) || null;
+    if (!targetReel) {
+      const fetched = await getReelsByIdsFromFirebase([n.reelId]);
+      if (fetched.length > 0) {
+        targetReel = {
+          ...fetched[0],
+          isLiked: false,
+          isDisliked: false,
+          isSaved: false,
+          isFollowing: Boolean(userProfileRef.current.followingList?.includes(fetched[0].user)),
+        };
+        setReels((prev) =>
+          prev.some((item) => item.id === targetReel!.id) ? prev : [targetReel!, ...prev]
+        );
+      }
+    }
+
+    if (targetReel) {
+      setOpenCommentsOnReelOpen(shouldOpenComments);
+      setSelectedVideo(targetReel);
+    } else {
+      showToast(
+        language === 'hi' ? 'कंटेंट उपलब्ध नहीं' : 'Content unavailable',
+        language === 'hi'
+          ? 'यह पोस्ट या रील अब उपलब्ध नहीं है या हटाई जा चुकी है।'
+          : 'This post or reel is no longer available.'
+      );
     }
   };
 
@@ -2939,22 +4458,19 @@ export default function App() {
                   spinSourceRef.current = 'other';
                   setSpinModalVisible(true);
                 }}
-                unreadNotificationsCount={
-                  notifications.filter((n) => !n.read).length + incomingFollowRequests.length
-                }
+                unreadNotificationsCount={unreadNotificationsCount}
                 onOpenNotifications={() => {
                   setNotificationsVisible(true);
-                  const uid = userProfile.uid;
-                  if (!uid || userProfile.isGuest || uid === 'guest_user') return;
-                  const unreadIds = notifications.filter((n) => !n.read).map((n) => n.id);
-                  if (unreadIds.length > 0) {
-                    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-                    void markAllNotificationsReadInFirebase(uid, unreadIds);
-                  }
                 }}
-                onOpenMessages={() => setMessagesVisible(true)}
+                onOpenMessages={() => {
+                  setMessagesInitialPeer(null);
+                  setMessagesVisible(true);
+                }}
                 onOpenSearch={() => setSearchVisible(true)}
-                onSelectReel={(reel) => setSelectedVideo(reel)}
+                onSelectReel={(reel) => {
+                  viewerReelsSnapshotRef.current = filteredReels;
+                  setSelectedVideo(reel);
+                }}
                 onRefreshFeed={handleRefreshFeedReels}
                 onOpenCreate={() => switchMainTab('Create')}
                 deletionScheduledAt={userProfile.deletionScheduledAt}
@@ -2973,9 +4489,37 @@ export default function App() {
                     !isPrivateRestrictedCreator(r.user) &&
                     (!r.isAccountHidden || (!isGuestUser && r.user === userProfile.username))
                 )}
-                onSelectReel={(reel) => setSelectedVideo(reel)}
+                onSelectReel={(r) => {
+                  const existing = reels.find((item) => item.id === r.id);
+                  const reelToPlay = existing
+                    ? { ...r, ...existing }
+                    : {
+                        ...r,
+                        isLiked: false,
+                        isDisliked: false,
+                        isSaved: false,
+                        isFollowing: Boolean(userProfile.followingList?.includes(r.user)),
+                      };
+                  if (!existing) {
+                    setReels((prev) => [reelToPlay, ...prev]);
+                  }
+                  setSelectedVideo(reelToPlay);
+                }}
                 onRefreshFeed={handleRefreshFeedReels}
                 onOpenCreate={() => switchMainTab('Create')}
+                followingList={userProfile.followingList || []}
+                currentUserUid={isGuestUser ? 'guest' : userProfile.uid}
+                currentUsername={userProfile.username}
+                isGuest={isGuestUser}
+                blockedUsernames={blockedByMeUsernames}
+                blockedByUsernames={blockedByUsernames}
+                privateUsernames={privateUsernames}
+                followersOnlyUsernames={followersOnlyUsernames}
+                onlyMeUsernames={onlyMeUsernames}
+                onOpenUserProfile={(targetUser) => {
+                  setSearchInitialUser(targetUser);
+                  setSearchVisible(true);
+                }}
               />
             )}
 
@@ -3048,6 +4592,7 @@ export default function App() {
                   myStorySlides={myDbStory?.slides || []}
                   onOpenStoryCreate={handleOpenStoryCreate}
                   onOpenStoryGalleryUpload={handleOpenDirectStoryGallery}
+                  onSaveHighlights={handleSaveHighlights}
                   rewardsConfig={rewardsConfig}
                   serverTimeOffsetMs={serverTimeOffsetMs}
                   onOpenBadgesRewards={() => {
@@ -3112,9 +4657,11 @@ export default function App() {
               style={{ borderColor: getActiveThemeColorHex(userProfile, Date.now() + serverTimeOffsetMs) }}
             >
               {userProfile.avatarUrl ? (
-                <img
+                <SmartImage
                   src={userProfile.avatarUrl}
                   alt="Profile"
+                  preset="avatar"
+                  sizes="28px"
                   className="w-full h-full rounded-full object-cover"
                 />
               ) : (
@@ -3139,6 +4686,8 @@ export default function App() {
             isOpen={!!shareSheetReel}
             onClose={() => setShareSheetReel(null)}
             reel={shareSheetReel}
+            onShareReel={handleShareReelSignal}
+            onNotInterested={handleNotInterestedReel}
             onAddToStory={(reelToShare) => {
               if (isGuestUser) {
                 showToast(t.common.loginRequiredTitle, t.toasts.storyLoginDesc);
@@ -3146,7 +4695,7 @@ export default function App() {
               }
               const now = Date.now();
               void handleAddStorySlide({
-                id: `slide-${now}`,
+                id: `slide-${now}-${Math.random().toString(36).slice(2, 7)}`,
                 mediaUrl: reelToShare.posterUrl,
                 mediaType: 'image',
                 duration: 5,
@@ -3155,7 +4704,7 @@ export default function App() {
                 createdAt: 'Just now',
                 timestamp: now,
                 expiresAt: now + STORY_TTL_MS,
-              });
+              }).catch(() => {});
             }}
           />
         )}
@@ -3163,11 +4712,28 @@ export default function App() {
         {/* REEL VIEWER */}
         {selectedVideo && (
           <ReelViewerModal
-            reels={reels.filter(
-              (r) => !allBlockedUsernamesSet.has(r.user) && !isPrivateRestrictedCreator(r.user)
-            )}
+            reels={
+              viewerReelsSnapshotRef.current && viewerReelsSnapshotRef.current.length > 0
+                ? viewerReelsSnapshotRef.current.map(
+                    (snapReel) => reels.find((r) => r.id === snapReel.id) || snapReel
+                  )
+                : filteredReels.length > 0
+                ? filteredReels
+                : reels.filter(
+                    (r) => !allBlockedUsernamesSet.has(r.user) && !isPrivateRestrictedCreator(r.user)
+                  )
+            }
             currentReel={selectedVideo}
-            onClose={() => setSelectedVideo(null)}
+            onClose={() => {
+              viewerReelsSnapshotRef.current = null;
+              flushRecommendationProfile();
+              setRecommendationRankTick((t) => t + 1);
+              setSelectedVideo(null);
+              setOpenCommentsOnReelOpen(false);
+            }}
+            onTrackWatch={handleTrackReelWatch}
+            onShareReel={handleShareReelSignal}
+            onNotInterested={handleNotInterestedReel}
             onOpenSpin={() => {
               spinSourceRef.current = 'reel_gift';
               setSpinModalVisible(true);
@@ -3181,21 +4747,34 @@ export default function App() {
             onToggleCommentLike={handleToggleCommentLike}
             onDeleteComment={handleDeleteComment}
             onCommentRepliesCountChange={handleCommentRepliesCountChange}
-            onSelectReel={(r) => setSelectedVideo(r)}
+            onSelectReel={(r) => {
+              setOpenCommentsOnReelOpen(false);
+              setSelectedVideo(r);
+            }}
             onReportReel={handleReportReel}
+            onReportComment={handleReportComment}
             onDislikeReel={handleDislikeReel}
             isGuest={Boolean(userProfile.isGuest)}
             onOpenAuth={() => setAuthModalOpen(true)}
             currentUsername={userProfile.username}
             currentUserUid={userProfile.uid}
             currentUserAvatar={userProfile.avatarUrl}
+            currentUserProfile={userProfile}
+            initialOpenComments={openCommentsOnReelOpen}
             blockedUsernames={blockedByMeUsernames}
             blockedByUsernames={blockedByUsernames}
+            mutedUsernames={mutedUsernames}
+            restrictedUsernames={restrictedUsernames}
             privateUsernames={privateUsernames}
             followingList={userProfile.followingList || []}
             sentFollowRequestUsernames={sentFollowRequestUsernames}
             onBlockUser={handleBlockUser}
+            onMuteUser={handleMuteUser}
+            onUnmuteUser={handleUnmuteUser}
+            onRestrictUser={handleRestrictUser}
+            onUnrestrictUser={handleUnrestrictUser}
             onEditReelCaption={handleEditReelCaption}
+            onArchiveReel={handleArchiveReel}
             onDeleteReel={handleDeleteReel}
             currentUserDiamonds={diamonds}
             onSendDiamondsToCreator={handleSendDiamondsToCreator}
@@ -3206,7 +4785,7 @@ export default function App() {
               }
               const now = Date.now();
               void handleAddStorySlide({
-                id: `slide-${now}`,
+                id: `slide-${now}-${Math.random().toString(36).slice(2, 7)}`,
                 mediaUrl: reelToShare.posterUrl,
                 mediaType: 'image',
                 duration: 5,
@@ -3215,7 +4794,7 @@ export default function App() {
                 createdAt: 'Just now',
                 timestamp: now,
                 expiresAt: now + STORY_TTL_MS,
-              });
+              }).catch(() => {});
             }}
           />
         )}
@@ -3230,7 +4809,10 @@ export default function App() {
           currentUsername={userProfile.username}
           currentUserAvatar={userProfile.avatarUrl}
           onMarkStorySeen={handleMarkStorySeen}
+          onRecordSlideView={handleRecordStorySlideView}
+          onArchiveMySlide={handleArchiveMySlide}
           onDeleteMySlide={handleDeleteMySlide}
+          onSaveSlideToHighlight={handleSaveSlideToHighlight}
         />
 
         {/* STORY CREATOR MODAL ("स्टोरी लगाने का ऑप्शन") */}
@@ -3247,6 +4829,7 @@ export default function App() {
           onClose={() => {
             setSettingsVisible(false);
             setOpenSettingsToBadgesRewards(false);
+            setOpenSettingsToNotifications(false);
           }}
           onLogout={handleLogout}
           dailyFollows={userProfile.dailyFollows}
@@ -3260,23 +4843,99 @@ export default function App() {
           onCancelDeletion={handleCancelAccountDeletion}
           blockedUsers={blockedUsers}
           onUnblockUser={handleUnblockUser}
+          mutedUsers={mutedUsers}
+          onUnmuteUser={handleUnmuteUser}
+          restrictedUsers={restrictedUsers}
+          onUnrestrictUser={handleUnrestrictUser}
           followRequests={incomingFollowRequests}
           onAcceptFollowRequest={handleAcceptFollowRequest}
           onDeclineFollowRequest={handleDeclineFollowRequest}
           onLanguageChange={handleChangeLanguage}
           rewardsConfig={rewardsConfig}
           serverTimeOffsetMs={serverTimeOffsetMs}
-          initialSubModal={openSettingsToBadgesRewards ? 'badges-rewards' : null}
+          initialSubModal={
+            openSettingsToNotifications
+              ? 'notification-settings'
+              : openSettingsToBadgesRewards
+              ? 'badges-rewards'
+              : null
+          }
+          notificationSettings={notificationSettings}
+          onUpdateNotificationSettings={handleUpdateNotificationSettings}
+          privacySettings={userProfile.privacySettings}
+          onUpdatePrivacySettings={handleUpdatePrivacySettings}
           onProfileUpdated={(updated) => setUserProfile(updated)}
           onRewardsConfigUpdated={(cfg) => setRewardsConfig(cfg)}
           onShowToast={showToast}
           onOpenAuth={() => {
             setSettingsVisible(false);
             setOpenSettingsToBadgesRewards(false);
+            setOpenSettingsToNotifications(false);
             setAuthModalOpen(true);
           }}
           onTogglePrivacy={() => {
             void handleTogglePrivacy();
+          }}
+          onOpenArchive={() => {
+            setSettingsVisible(false);
+            setOpenSettingsToBadgesRewards(false);
+            setOpenSettingsToNotifications(false);
+            setVaultModalMode('archived');
+            setVaultModalOpen(true);
+          }}
+          onOpenRecentlyDeleted={() => {
+            setSettingsVisible(false);
+            setOpenSettingsToBadgesRewards(false);
+            setOpenSettingsToNotifications(false);
+            setVaultModalMode('deleted');
+            setVaultModalOpen(true);
+          }}
+        />
+
+        {/* ARCHIVE & RECENTLY DELETED MODAL (Instagram-style Vault) */}
+        <ArchiveAndDeletedModal
+          isOpen={vaultModalOpen}
+          mode={vaultModalMode}
+          onClose={() => setVaultModalOpen(false)}
+          userProfile={userProfile}
+          onShowToast={showToast}
+          onRestoredReel={(restored) => {
+            setReels((prev) => {
+              const filtered = prev.filter((r) => r.id !== restored.id);
+              return [restored, ...filtered].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+            });
+            const nextCount = Math.max(0, (userProfileRef.current.postsCount || 0) + 1);
+            setUserProfile((prev) => ({
+              ...prev,
+              postsCount: Math.max(0, (prev.postsCount || 0) + 1),
+            }));
+            void updateUserPostsCountInFirebase(userProfileRef.current, nextCount);
+          }}
+          onRestoredStory={(slide, active) => {
+            setUserProfile((prev) => {
+              const existing = Array.isArray(prev.storyArchive) ? prev.storyArchive : [];
+              const next = [slide, ...existing.filter((s) => s.id !== slide.id)].slice(0, 50);
+              return { ...prev, storyArchive: next };
+            });
+            if (active && myUid) {
+              setFirebaseStories((prev) => {
+                const mine = prev.find((s) => s.id === myUid || s.userId === myUid);
+                const otherStories = prev.filter((s) => s.id !== myUid && s.userId !== myUid);
+                const nextSlides = [slide, ...((mine?.slides || []).filter((s) => s.id !== slide.id))];
+                const updated: StoryItem = mine
+                  ? { ...mine, slides: nextSlides, timestamp: getLatestSlideTimestamp(nextSlides) }
+                  : {
+                      id: myUid,
+                      userId: myUid,
+                      username: userProfile.username || 'user',
+                      userAvatar: userProfile.avatarUrl || '',
+                      isBlueTick: getEffectiveBadgeStatus(userProfile, Date.now()).isBlueActive,
+                      timestamp: getLatestSlideTimestamp(nextSlides),
+                      slides: nextSlides,
+                    };
+                return [updated, ...otherStories];
+              });
+            }
           }}
         />
 
@@ -3319,19 +4978,43 @@ export default function App() {
         {/* DIRECT MESSAGES MODAL */}
         <MessagesModal
           isOpen={messagesVisible}
-          onClose={() => setMessagesVisible(false)}
+          onClose={() => {
+            setMessagesVisible(false);
+            setMessagesInitialPeer(null);
+          }}
+          currentUserProfile={userProfile}
           blockedUsernames={blockedByMeUsernames}
           blockedByUsernames={blockedByUsernames}
+          initialPeer={messagesInitialPeer}
         />
 
         {/* NOTIFICATIONS MODAL */}
         <NotificationsModal
           isOpen={notificationsVisible}
           onClose={() => setNotificationsVisible(false)}
-          notifications={notifications}
+          notifications={visibleNotifications}
           followRequests={incomingFollowRequests}
           onAcceptFollowRequest={handleAcceptFollowRequest}
           onDeclineFollowRequest={handleDeclineFollowRequest}
+          onNotificationClick={(n) => {
+            void handleNotificationItemClick(n);
+          }}
+          onActorProfileClick={(username, actorUid) => {
+            void handleOpenActorProfileFromNotification(username, actorUid);
+          }}
+          onOpenSettings={() => {
+            setNotificationsVisible(false);
+            setOpenSettingsToBadgesRewards(false);
+            setOpenSettingsToNotifications(true);
+            setSettingsVisible(true);
+          }}
+          unreadCount={visibleUnreadNotifications.length}
+          onMarkAllRead={handleMarkAllNotificationsRead}
+          hasMore={notificationsHasMore}
+          isLoadingOlder={loadingOlderNotifications}
+          onLoadOlder={() => {
+            void handleLoadOlderNotifications();
+          }}
         />
 
         {/* SEARCH & EXPLORE MODAL */}
@@ -3342,13 +5025,23 @@ export default function App() {
             setSearchInitialUser(null);
           }}
           initialSelectedUser={searchInitialUser}
+          localReels={reels}
           currentUserProfile={userProfile}
           onToggleFollow={handleToggleFollow}
           blockedUsernames={blockedByMeUsernames}
           blockedByUsernames={blockedByUsernames}
+          mutedUsernames={mutedUsernames}
+          restrictedUsernames={restrictedUsernames}
           privateUsernames={privateUsernames}
+          followersOnlyUsernames={followersOnlyUsernames}
+          onlyMeUsernames={onlyMeUsernames}
           sentFollowRequestUsernames={sentFollowRequestUsernames}
           onBlockUser={handleBlockUser}
+          onMuteUser={handleMuteUser}
+          onUnmuteUser={handleUnmuteUser}
+          onRestrictUser={handleRestrictUser}
+          onUnrestrictUser={handleUnrestrictUser}
+          onReportUser={handleReportUser}
           onOpenCreate={() => {
             setSearchVisible(false);
             setSearchInitialUser(null);

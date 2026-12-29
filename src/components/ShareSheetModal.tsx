@@ -17,12 +17,15 @@ import {
 } from 'lucide-react';
 import { ReelItem } from '../types';
 import { playClickSound, playWinChime } from '../utils/audio';
+import { SmartImage } from './SmartImage';
 
 interface ShareSheetModalProps {
   isOpen: boolean;
   onClose: () => void;
   reel: ReelItem;
   onAddToStory?: (reel: ReelItem) => void;
+  onShareReel?: (reel: ReelItem, channel: string) => void;
+  onNotInterested?: (reel: ReelItem) => void;
 }
 
 interface FriendContact {
@@ -39,6 +42,8 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   onClose,
   reel,
   onAddToStory,
+  onShareReel,
+  onNotInterested,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
   const [searchFriend, setSearchFriend] = useState('');
@@ -94,9 +99,10 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   };
 
   // 1. Copy Link handler
-  const handleCopyLink = async () => {
+  const handleCopyLink = async (recordChannel = 'copy_link') => {
     playClickSound();
     await copyTextToClipboard(shareUrl);
+    onShareReel?.(reel, recordChannel);
     setCopiedLink(true);
     showToast('लिंक कॉपी हो गया');
     setTimeout(() => setCopiedLink(false), 2500);
@@ -105,34 +111,35 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
   // 2. WhatsApp handler
   const handleWhatsAppShare = () => {
     playClickSound();
+    onShareReel?.(reel, 'whatsapp');
     showToast('व्हाट्सएप पर रील शेयर करने के लिए खुल रहा है...');
   };
 
   // 3. Social Share
   const handleInstagramShare = () => {
     playClickSound();
-    handleCopyLink();
+    void handleCopyLink('instagram');
     showToast('Reel link copied! Ready to share 🚀');
   };
 
   // 4. Telegram handler
   const handleTelegramShare = () => {
     playClickSound();
-    handleCopyLink();
+    void handleCopyLink('telegram');
     showToast('Reel link copied! Share on Telegram ✈️');
   };
 
   // 5. X / Twitter handler
   const handleTwitterShare = () => {
     playClickSound();
-    handleCopyLink();
+    void handleCopyLink('twitter');
     showToast('Reel link copied! Share on X / Twitter 🐦');
   };
 
   // 6. Facebook handler
   const handleFacebookShare = () => {
     playClickSound();
-    handleCopyLink();
+    void handleCopyLink('facebook');
     showToast('Reel link copied! Ready to share on Facebook 🌐');
   };
 
@@ -146,18 +153,20 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
           text: reel.title,
           url: shareUrl,
         });
+        onShareReel?.(reel, 'native');
         showToast('Shared successfully!');
       } catch {
         // user cancelled or failed
       }
     } else {
-      handleCopyLink();
+      void handleCopyLink('native_copy');
     }
   };
 
   // 8. Direct send to friend
   const handleSendToFriend = (friendId: string, friendName: string) => {
     playClickSound();
+    onShareReel?.(reel, 'direct');
     setSentFriendIds((prev) =>
       prev.includes(friendId) ? prev : [...prev, friendId]
     );
@@ -235,9 +244,11 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
             {/* Reel Quick Preview Card */}
             <div className="flex items-center gap-3 p-2.5 rounded-2xl bg-zinc-900/90 border border-zinc-800/80">
               <div className="relative w-12 h-16 rounded-lg overflow-hidden bg-black shrink-0">
-                <img
-                  src={reel.posterUrl}
+                <SmartImage
+                  src={reel.posterUrl || reel.videoUrl}
                   alt={reel.title}
+                  preset="thumb"
+                  sizes="60px"
                   className="w-full h-full object-cover"
                 />
                 <div className="absolute inset-0 bg-black/20" />
@@ -286,9 +297,11 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                           className="flex flex-col items-center shrink-0 w-16 text-center"
                         >
                           <div className="relative mb-1">
-                            <img
+                            <SmartImage
                               src={friend.avatar}
                               alt={friend.name}
+                              preset="avatar"
+                              sizes="52px"
                               className="w-12 h-12 rounded-full object-cover border border-zinc-700"
                             />
                             {isSent && (
@@ -364,7 +377,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                 {/* 3. Copy Link */}
                 <button
                   type="button"
-                  onClick={handleCopyLink}
+                  onClick={() => void handleCopyLink('copy_link')}
                   className="flex flex-col items-center gap-1.5 p-2 rounded-2xl bg-zinc-900/80 hover:bg-zinc-800 active:scale-95 transition-all group"
                 >
                   <div
@@ -465,6 +478,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
                 <button
                   onClick={() => {
                     playClickSound();
+                    onShareReel?.(reel, 'story');
                     onAddToStory(reel);
                     onClose();
                   }}
@@ -500,6 +514,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
               <button
                 onClick={() => {
                   playClickSound();
+                  onNotInterested?.(reel);
                   showToast('Feed updated: fewer reels like this');
                   setTimeout(onClose, 800);
                 }}
@@ -552,7 +567,7 @@ export const ShareSheetModal: React.FC<ShareSheetModalProps> = ({
 
             <div className="flex gap-2 w-full pt-2">
               <button
-                onClick={handleCopyLink}
+                onClick={() => void handleCopyLink('qr_copy_link')}
                 className="flex-1 py-2 rounded-xl bg-[#00FF88] text-black font-bold text-xs"
               >
                 Copy Link Instead

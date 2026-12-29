@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Search,
   Bell,
@@ -19,6 +19,8 @@ import { ReelItem, StoryItem, UserProfile, FeedType } from '../types';
 import { playClickSound } from '../utils/audio';
 import { usePullToRefresh, RefreshResultStatus } from '../hooks/usePullToRefresh';
 import { InfinityLogo } from './InfinityLogo';
+import { SmartImage } from './SmartImage';
+import { usePageVisible } from '../utils/performance';
 import {
   getNetworkSpeedTier,
   subscribeToNetworkSpeedChange,
@@ -80,6 +82,8 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
   const [cancelingDeletion, setCancelingDeletion] = useState(false);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
+  const scrollRafRef = useRef<number | null>(null);
+  const isPageVisible = usePageVisible();
 
   const { pullDistance, isRefreshing, offlineError, pullHandlers } = usePullToRefresh({
     containerRef: scrollContainerRef,
@@ -98,7 +102,12 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
       : null;
 
   useEffect(() => {
-    if (!deletionScheduledAt || isGuestUser || userProfile.accountStatus !== 'pending_deletion') {
+    if (
+      !isPageVisible ||
+      !deletionScheduledAt ||
+      isGuestUser ||
+      userProfile.accountStatus !== 'pending_deletion'
+    ) {
       return;
     }
     setCountdownNow(Date.now());
@@ -106,27 +115,31 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
       setCountdownNow(Date.now());
     }, 15000);
     return () => clearInterval(timer);
-  }, [deletionScheduledAt, isGuestUser, userProfile.accountStatus]);
+  }, [isPageVisible, deletionScheduledAt, isGuestUser, userProfile.accountStatus]);
 
-  // Filter reels: For You vs Following
-  const filteredReels = reels
-    .filter((r) => {
-      if (feedType === 'Following') {
-        const isFollowed = userProfile.followingList
-          ? userProfile.followingList.includes(r.user)
-          : false;
-        return r.isFollowing || isFollowed;
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      if (feedType === 'Following') {
-        return (b.timestamp || 0) - (a.timestamp || 0);
-      }
-      return 0;
-    });
+  // Filter reels: For You vs Following (memoized to avoid re-sorting on unrelated ticks)
+  const filteredReels = useMemo(() => {
+    const followingList = userProfile.followingList;
+    return reels
+      .filter((r) => {
+        if (feedType === 'Following') {
+          const isFollowed = followingList ? followingList.includes(r.user) : false;
+          return r.isFollowing || isFollowed;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (feedType === 'Following') {
+          return (b.timestamp || 0) - (a.timestamp || 0);
+        }
+        return 0;
+      });
+  }, [reels, feedType, userProfile.followingList]);
 
-  const visibleReels = filteredReels.slice(0, visibleCount);
+  const visibleReels = useMemo(
+    () => filteredReels.slice(0, visibleCount),
+    [filteredReels, visibleCount]
+  );
   const hasMore = visibleCount < filteredReels.length;
 
   useEffect(() => {
@@ -152,35 +165,53 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
           loadMoreItems();
         }
       },
-      { root: null, rootMargin: '200px' }
+      { root: null, rootMargin: '400px' }
     );
     observer.observe(loadMoreSentinelRef.current);
     return () => observer.disconnect();
   }, [hasMore, loadMoreItems, visibleCount]);
 
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    if (!hasMore) return;
-    const el = e.currentTarget;
-    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 200) {
-      loadMoreItems();
-    }
-  };
+  useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+    };
+  }, []);
 
-  const handleOpenReel = (reel: ReelItem, thumbnailSrc: string) => {
-    playClickSound();
-    onSelectReel({
-      ...reel,
-      videoUrl: getAdaptiveVideoUrl(reel.videoUrl, networkTier),
-      posterUrl: thumbnailSrc,
-    });
-  };
+  const handleScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      if (!hasMore || scrollRafRef.current !== null) return;
+      const el = e.currentTarget;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 400) {
+          loadMoreItems();
+        }
+      });
+    },
+    [hasMore, loadMoreItems]
+  );
+
+  const handleOpenReel = useCallback(
+    (reel: ReelItem) => {
+      playClickSound();
+      const thumbnailSrc = getAdaptiveThumbnailUrl(reel.posterUrl || reel.videoUrl, networkTier);
+      onSelectReel({
+        ...reel,
+        videoUrl: getAdaptiveVideoUrl(reel.videoUrl, networkTier),
+        posterUrl: thumbnailSrc,
+      });
+    },
+    [networkTier, onSelectReel]
+  );
 
   return (
     <div
       ref={scrollContainerRef}
       onScroll={handleScroll}
       {...pullHandlers}
-      className="flex-1 flex flex-col bg-black overflow-y-auto overscroll-y-contain no-scrollbar pb-20 select-none"
+      className="flex-1 flex flex-col bg-black overflow-y-auto overscroll-y-contain scroll-smooth-gpu no-scrollbar pb-20 select-none"
     >
       {/* ---------------- 0. TOP MOBILE STATUS BAR (9:41, Cellular, Wifi, 100% Battery) ---------------- */}
       <div className="pt-2 px-5 pb-1 flex items-center justify-between text-white text-xs font-bold tracking-tight select-none">
@@ -347,12 +378,15 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
             >
               <div className={`relative w-15 h-15 rounded-full transition-all ${myRingClass}`}>
                 <div className="w-full h-full rounded-full p-[2px] bg-black">
-                  <img
+                  <SmartImage
                     src={
                       userProfile.avatarUrl ||
                       'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80'
                     }
                     alt={userProfile.name || t.home.yourStory}
+                    preset="avatar"
+                    sizes="60px"
+                    networkTier={networkTier}
                     className="w-full h-full rounded-full object-cover"
                   />
                 </div>
@@ -401,9 +435,12 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
                   }`}
                 >
                   <div className="w-full h-full rounded-full p-[2px] bg-black">
-                    <img
+                    <SmartImage
                       src={story.userAvatar}
                       alt={story.username}
+                      preset="avatar"
+                      sizes="60px"
+                      networkTier={networkTier}
                       className="w-full h-full rounded-full object-cover"
                     />
                   </div>
@@ -476,23 +513,20 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
           <>
             <div className="grid grid-cols-3 gap-[1px] bg-black">
               {visibleReels.map((reel) => {
-                const thumbnailSrc = getAdaptiveThumbnailUrl(
-                  reel.posterUrl || reel.videoUrl,
-                  networkTier
-                );
                 return (
                   <div
                     key={reel.id}
-                    onClick={() => handleOpenReel(reel, thumbnailSrc)}
-                    className="group relative aspect-[3/4] overflow-hidden bg-zinc-950 cursor-pointer select-none active:opacity-90 transition-opacity"
+                    onClick={() => handleOpenReel(reel)}
+                    className="feed-grid-item group relative aspect-[3/4] overflow-hidden bg-zinc-950 cursor-pointer select-none active:opacity-90 transition-opacity"
                   >
                     {/* Thumbnail Image Only (Video loads & plays only when user taps) */}
-                    <img
-                      src={thumbnailSrc}
+                    <SmartImage
+                      src={reel.posterUrl || reel.videoUrl}
                       alt={reel.title}
+                      preset="grid"
+                      sizes="(max-width: 480px) 34vw, 180px"
+                      networkTier={networkTier}
                       className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-102"
-                      loading="lazy"
-                      decoding="async"
                     />
 
                     {/* Subtle vignette gradients for readability */}
@@ -502,7 +536,7 @@ export const HomeFeedView: React.FC<HomeFeedViewProps> = ({
                     <button
                       onClick={(e) => {
                         e.stopPropagation();
-                        handleOpenReel(reel, thumbnailSrc);
+                        handleOpenReel(reel);
                       }}
                       className="absolute top-1.5 right-1.5 z-10 p-0.5 text-white/90 hover:text-white transition-opacity"
                       aria-label={t.home.optionsAria}

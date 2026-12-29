@@ -14,10 +14,16 @@ import {
   deleteUser,
   User,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { deleteField, doc, getDoc, setDoc } from 'firebase/firestore';
 import { auth, db } from './config';
 import { UserProfile } from '../types';
-import { handleFirestoreError, OperationType } from './services';
+import {
+  getUserPrivateContactFromFirebase,
+  handleFirestoreError,
+  OperationType,
+  saveUserPrivateContactInFirebase,
+  stripPrivateContactFields,
+} from './services';
 import {
   ensureUserReferralCodeInFirebase,
   generateUniqueSixDigitReferralCode,
@@ -105,6 +111,38 @@ async function allocateUniqueUsername(baseRaw: string, uid: string): Promise<str
   return `user_${Date.now().toString().slice(-6)}`;
 }
 
+async function persistPublicAndPrivateUser(
+  uid: string,
+  username: string,
+  profile: UserProfile,
+  now: number,
+  options: { mirrorUsername?: boolean; includeCreatedAtOnMirror?: boolean } = {}
+): Promise<void> {
+  const publicProfile = stripPrivateContactFields(profile);
+  const privateContact = {
+    email: typeof profile.email === 'string' ? profile.email : undefined,
+    phone: typeof profile.phone === 'string' ? profile.phone : undefined,
+  };
+
+  await setDoc(
+    doc(db, 'users', uid),
+    { ...publicProfile, createdAt: now, updatedAt: now },
+    { merge: true }
+  );
+  await saveUserPrivateContactInFirebase(uid, privateContact);
+  await setDoc(
+    doc(db, 'usernames', username),
+    { uid, username, updatedAt: now },
+    { merge: true }
+  );
+  if (options.mirrorUsername && username !== uid) {
+    const mirrorPayload = options.includeCreatedAtOnMirror
+      ? { ...publicProfile, createdAt: now, updatedAt: now }
+      : { ...publicProfile, updatedAt: now };
+    await setDoc(doc(db, 'users', username), mirrorPayload, { merge: true });
+  }
+}
+
 // Sign Up with Email and Password
 export async function signUpWithEmail(
   email: string,
@@ -158,9 +196,9 @@ export async function signUpWithEmail(
 
   const now = Date.now();
   try {
-    await setDoc(doc(db, 'users', user.uid), { ...newProfile, createdAt: now, updatedAt: now }, { merge: true });
-    await setDoc(doc(db, 'usernames', cleanUsername), { uid: user.uid, username: cleanUsername, updatedAt: now }, { merge: true });
-    await setDoc(doc(db, 'users', cleanUsername), { ...newProfile, updatedAt: now }, { merge: true });
+    await persistPublicAndPrivateUser(user.uid, cleanUsername, newProfile, now, {
+      mirrorUsername: true,
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
@@ -207,8 +245,7 @@ export async function logInWithEmail(email: string, pass: string): Promise<UserP
     };
     const now = Date.now();
     try {
-      await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: now, updatedAt: now }, { merge: true });
-      await setDoc(doc(db, 'usernames', cleanUsername), { uid: user.uid, username: cleanUsername, updatedAt: now }, { merge: true });
+      await persistPublicAndPrivateUser(user.uid, cleanUsername, profile, now);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
@@ -259,8 +296,7 @@ export async function logInWithGoogle(): Promise<UserProfile> {
     };
 
     try {
-      await setDoc(doc(db, 'users', user.uid), { ...profile, createdAt: now, updatedAt: now }, { merge: true });
-      await setDoc(doc(db, 'usernames', rawUsername), { uid: user.uid, username: rawUsername, updatedAt: now }, { merge: true });
+      await persistPublicAndPrivateUser(user.uid, rawUsername, profile, now);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
@@ -406,27 +442,16 @@ export async function completePhoneOtpSignIn(
     };
 
     try {
-      await setDoc(
-        doc(db, 'users', user.uid),
-        { ...newProfile, createdAt: now, updatedAt: now },
-        { merge: true }
-      );
+      await persistPublicAndPrivateUser(user.uid, uniqueUsername, newProfile, now, {
+        mirrorUsername: true,
+        includeCreatedAtOnMirror: true,
+      });
       await setDoc(phoneLockRef, {
         phoneKey,
         phoneE164: verifiedPhoneE164,
         uid: user.uid,
         createdAt: now,
       });
-      await setDoc(
-        doc(db, 'usernames', uniqueUsername),
-        { uid: user.uid, username: uniqueUsername, updatedAt: now },
-        { merge: true }
-      );
-      await setDoc(
-        doc(db, 'users', uniqueUsername),
-        { ...newProfile, createdAt: now, updatedAt: now },
-        { merge: true }
-      );
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
     }
@@ -476,10 +501,58 @@ export async function fetchUserProfile(uidOrUsername: string): Promise<UserProfi
   try {
     const docRef = doc(db, 'users', uidOrUsername);
     const snap = await getDoc(docRef);
-    if (snap.exists()) {
-      return snap.data() as UserProfile;
+    if (!snap.exists()) {
+      return null;
     }
-    return null;
+
+    const rawData = snap.data() as UserProfile & { email?: string; phone?: string };
+    const publicProfile = stripPrivateContactFields(rawData);
+    const currentUid = auth.currentUser?.uid || '';
+    const isOwner = Boolean(
+      currentUid && (rawData.uid === currentUid || uidOrUsername === currentUid)
+    );
+
+    if (!isOwner) {
+      return publicProfile;
+    }
+
+    const privateContact = await getUserPrivateContactFromFirebase(currentUid);
+    const legacyEmail = typeof rawData.email === 'string' ? rawData.email : undefined;
+    const legacyPhone = typeof rawData.phone === 'string' ? rawData.phone : undefined;
+    const resolvedEmail = privateContact?.email ?? legacyEmail ?? auth.currentUser?.email ?? '';
+    const resolvedPhone = privateContact?.phone ?? legacyPhone ?? auth.currentUser?.phoneNumber ?? undefined;
+
+    // One-time silent migration: move legacy public email/phone into private subcollection and scrub public docs
+    if ('email' in rawData || 'phone' in rawData) {
+      void (async () => {
+        try {
+          await saveUserPrivateContactInFirebase(currentUid, {
+            email: resolvedEmail,
+            phone: resolvedPhone,
+          });
+          await setDoc(
+            doc(db, 'users', currentUid),
+            { email: deleteField(), phone: deleteField(), updatedAt: Date.now() },
+            { merge: true }
+          );
+          if (rawData.username && rawData.username !== currentUid) {
+            await setDoc(
+              doc(db, 'users', rawData.username),
+              { email: deleteField(), phone: deleteField(), updatedAt: Date.now() },
+              { merge: true }
+            ).catch(() => {});
+          }
+        } catch {
+          // best-effort legacy field cleanup
+        }
+      })();
+    }
+
+    return {
+      ...publicProfile,
+      email: resolvedEmail,
+      ...(resolvedPhone !== undefined ? { phone: resolvedPhone } : {}),
+    };
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, `users/${uidOrUsername}`);
     return null;

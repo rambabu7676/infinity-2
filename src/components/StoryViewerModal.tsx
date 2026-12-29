@@ -13,12 +13,23 @@ import {
   Pause,
   Play,
   Flag,
+  Archive,
+  Eye,
+  Bookmark,
+  Loader2,
 } from 'lucide-react';
-import { StoryItem } from '../types';
+import { StoryItem, StorySlide, StoryViewerRecord } from '../types';
 import { playClickSound, playLikePop } from '../utils/audio';
-import { getUserProfileFromFirebase } from '../firebase/services';
+import {
+  getUserProfileFromFirebase,
+  subscribeToStoryViewersFromFirebase,
+} from '../firebase/services';
+import { getCloudinaryVideoThumbnailUrl } from '../utils/cloudinary';
 import { getEffectiveBadgeStatus } from '../utils/theme';
 import { useLanguage } from '../i18n/LanguageContext';
+import { AdaptiveVideo } from './AdaptiveVideo';
+import { SmartImage } from './SmartImage';
+import { preloadImageUrl, scheduleIdleTask, usePageVisible } from '../utils/performance';
 
 interface StoryViewerModalProps {
   stories: StoryItem[];
@@ -28,8 +39,13 @@ interface StoryViewerModalProps {
   currentUserUid?: string;
   currentUsername?: string;
   currentUserAvatar?: string;
+  isHighlight?: boolean;
   onMarkStorySeen?: (story: StoryItem) => void;
+  onRecordSlideView?: (story: StoryItem, slideId: string) => void;
   onDeleteMySlide?: (storyId: string, slideId: string) => void;
+  onArchiveMySlide?: (storyId: string, slideId: string) => void;
+  onSaveSlideToHighlight?: (slide: StorySlide) => Promise<void> | void;
+  onDeleteHighlight?: (highlightId: string) => Promise<void> | void;
 }
 
 interface StoryCommentItem {
@@ -69,18 +85,28 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   currentUserUid,
   currentUsername,
   currentUserAvatar,
+  isHighlight = false,
   onMarkStorySeen,
+  onRecordSlideView,
   onDeleteMySlide,
+  onArchiveMySlide,
+  onSaveSlideToHighlight,
+  onDeleteHighlight,
 }) => {
   const { language } = useLanguage();
   const [currentStoryIdx, setCurrentStoryIdx] = useState(initialStoryIndex);
   const [currentSlideIdx, setCurrentSlideIdx] = useState(0);
-  const [progress, setProgress] = useState(0);
   const [isHoldPaused, setIsHoldPaused] = useState(false);
   const [manualPaused, setManualPaused] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [commentsSheetOpen, setCommentsSheetOpen] = useState(false);
+  const [viewersSheetOpen, setViewersSheetOpen] = useState(false);
+  const [storyViewers, setStoryViewers] = useState<StoryViewerRecord[]>([]);
+  const [loadingViewers, setLoadingViewers] = useState(false);
+  const [mediaLoadError, setMediaLoadError] = useState(false);
+  const [isSavingToHighlight, setIsSavingToHighlight] = useState(false);
+  const [highlightSavedNotice, setHighlightSavedNotice] = useState(false);
   const [replyText, setReplyText] = useState('');
   const [commentInput, setCommentInput] = useState('');
   const [likedSlides, setLikedSlides] = useState<Record<string, boolean>>({});
@@ -94,20 +120,33 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const timerRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(Date.now());
   const elapsedBeforePauseRef = useRef<number>(0);
+  const progressRef = useRef<number>(0);
+  const activeProgressBarRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const replyInputRef = useRef<HTMLInputElement | null>(null);
   const commentInputRef = useRef<HTMLInputElement | null>(null);
+  const isPageVisible = usePageVisible();
+
+  const applyProgressBarVisual = (pct: number) => {
+    progressRef.current = pct;
+    if (activeProgressBarRef.current) {
+      activeProgressBarRef.current.style.transform = `scaleX(${Math.max(0, Math.min(1, pct / 100))})`;
+    }
+  };
 
   useEffect(() => {
     setCurrentStoryIdx(initialStoryIndex);
     setCurrentSlideIdx(0);
-    setProgress(0);
+    applyProgressBarVisual(0);
     setMenuOpen(false);
     setCommentsSheetOpen(false);
+    setViewersSheetOpen(false);
     setManualPaused(false);
     setIsHoldPaused(false);
     setSentNotice(false);
     setReportNotice(false);
+    setHighlightSavedNotice(false);
+    setMediaLoadError(false);
     elapsedBeforePauseRef.current = 0;
   }, [initialStoryIndex, isOpen]);
 
@@ -120,7 +159,13 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       ? Math.min(60, activeSlide.duration) * 1000
       : SLIDE_DURATION;
 
-  const isPaused = isHoldPaused || manualPaused || menuOpen || commentsSheetOpen;
+  const isPaused =
+    isHoldPaused ||
+    manualPaused ||
+    menuOpen ||
+    commentsSheetOpen ||
+    viewersSheetOpen ||
+    !isPageVisible;
 
   // Fetch creator Blue Tick status from Firebase if not already included on StoryItem
   useEffect(() => {
@@ -162,12 +207,47 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   }, [isOpen, activeStory?.slides.length, currentSlideIdx]);
 
-  // Mark active story as seen when viewed
+  // Reset media error indicator when slide changes
   useEffect(() => {
-    if (isOpen && activeStory && activeStory.slides.length > 0 && onMarkStorySeen) {
+    setMediaLoadError(false);
+  }, [activeSlide?.id, activeSlide?.mediaUrl]);
+
+  // Mark active story as seen & record real per-slide view when viewed
+  useEffect(() => {
+    if (!isOpen || !activeStory || !activeSlide || activeStory.slides.length === 0 || isHighlight) {
+      return;
+    }
+    if (onMarkStorySeen) {
       onMarkStorySeen(activeStory);
     }
-  }, [isOpen, activeStory?.id, activeStory?.slides.length]);
+    if (onRecordSlideView) {
+      onRecordSlideView(activeStory, activeSlide.id);
+    }
+  }, [isOpen, activeStory?.id, activeSlide?.id, activeStory?.slides.length, isHighlight]);
+
+  // Subscribe to real-time Seen List (Viewers) strictly for story owner on active 24h stories
+  const isOwnActiveStory = Boolean(
+    !isHighlight &&
+      currentUserUid &&
+      currentUserUid !== 'guest_user' &&
+      activeStory &&
+      activeStory.userId === currentUserUid &&
+      activeStory.isMyStory
+  );
+
+  useEffect(() => {
+    if (!isOpen || !isOwnActiveStory || !activeStory?.id) {
+      setStoryViewers([]);
+      setLoadingViewers(false);
+      return;
+    }
+    setLoadingViewers(true);
+    const unsubscribe = subscribeToStoryViewersFromFirebase(activeStory.id, (viewers) => {
+      setStoryViewers(viewers);
+      setLoadingViewers(false);
+    });
+    return () => unsubscribe();
+  }, [isOpen, isOwnActiveStory, activeStory?.id]);
 
   // Keep video playback synced with pause state
   useEffect(() => {
@@ -187,36 +267,66 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   }, [isPaused, isOpen, activeSlide?.id, activeSlide?.mediaType]);
 
-  // Keyboard shortcuts (Escape / Arrow navigation)
+  // Smart idle-time preload for next story slide image/poster
+  useEffect(() => {
+    if (!isOpen || !isPageVisible || !activeStory) return;
+    const nextSlide =
+      currentSlideIdx < activeStory.slides.length - 1
+        ? activeStory.slides[currentSlideIdx + 1]
+        : stories[currentStoryIdx + 1]?.slides?.[0];
+    if (!nextSlide) return;
+
+    return scheduleIdleTask(() => {
+      const targetUrl =
+        nextSlide.mediaType === 'video'
+          ? nextSlide.cloudinary?.thumbnailUrl || nextSlide.mediaUrl
+          : nextSlide.mediaUrl;
+      if (targetUrl) {
+        preloadImageUrl(targetUrl, 'full');
+      }
+    }, 350);
+  }, [isOpen, isPageVisible, activeStory, currentStoryIdx, currentSlideIdx, stories]);
+
+  const keyHandlersRef = useRef<{ next: () => void; prev: () => void }>({
+    next: () => {},
+    prev: () => {},
+  });
+
+  // Keyboard shortcuts (Escape / Arrow navigation) - attached once while open
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (commentsSheetOpen) {
+        if (viewersSheetOpen) {
+          setViewersSheetOpen(false);
+        } else if (commentsSheetOpen) {
           setCommentsSheetOpen(false);
         } else if (menuOpen) {
           setMenuOpen(false);
         } else {
           onClose();
         }
-      } else if (e.key === 'ArrowRight' && !commentsSheetOpen && !menuOpen) {
+      } else if (e.key === 'ArrowRight' && !commentsSheetOpen && !viewersSheetOpen && !menuOpen) {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-        handleNextSlide();
-      } else if (e.key === 'ArrowLeft' && !commentsSheetOpen && !menuOpen) {
+        keyHandlersRef.current.next();
+      } else if (e.key === 'ArrowLeft' && !commentsSheetOpen && !viewersSheetOpen && !menuOpen) {
         const target = e.target as HTMLElement | null;
         if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
-        handlePrevSlide();
+        keyHandlersRef.current.prev();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  });
+  }, [isOpen, commentsSheetOpen, viewersSheetOpen, menuOpen, onClose]);
 
-  // Story Progress Timer
+  // GPU-composited Story Progress Timer (0 React re-renders per second during playback!)
   useEffect(() => {
     if (!isOpen || !activeStory || !activeSlide || isPaused) {
       if (timerRef.current) cancelAnimationFrame(timerRef.current);
+      if (isPaused && progressRef.current > 0) {
+        elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
+      }
       return;
     }
 
@@ -225,10 +335,10 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     const updateProgress = () => {
       const elapsed = Date.now() - startTimeRef.current;
       const currentProgress = Math.min((elapsed / activeSlideDurationMs) * 100, 100);
-      setProgress(currentProgress);
+      applyProgressBarVisual(currentProgress);
 
       if (currentProgress >= 100) {
-        handleNextSlide();
+        keyHandlersRef.current.next();
       } else {
         timerRef.current = requestAnimationFrame(updateProgress);
       }
@@ -267,10 +377,25 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
   const currentSlideKey = `${activeStory.id}:${activeSlide.id}`;
   const isCurrentSlideLiked = Boolean(likedSlides[currentSlideKey]);
   const currentSlideComments = commentsBySlideId[currentSlideKey] || [];
+  const currentSlideViewers = isOwnActiveStory
+    ? storyViewers.filter(
+        (v) =>
+          !v.slideIds ||
+          v.slideIds.length === 0 ||
+          v.slideIds.includes(activeSlide.id)
+      )
+    : [];
+  const resolvedVideoPoster =
+    activeSlide.mediaType === 'video'
+      ? activeSlide.cloudinary?.thumbnailUrl ||
+        (activeSlide.mediaUrl?.includes('res.cloudinary.com')
+          ? getCloudinaryVideoThumbnailUrl(activeSlide.mediaUrl)
+          : undefined)
+      : undefined;
 
   const handleNextSlide = () => {
     elapsedBeforePauseRef.current = 0;
-    setProgress(0);
+    applyProgressBarVisual(0);
     setMenuOpen(false);
     if (currentSlideIdx < activeStory.slides.length - 1) {
       setCurrentSlideIdx((prev) => prev + 1);
@@ -284,7 +409,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const handlePrevSlide = () => {
     elapsedBeforePauseRef.current = 0;
-    setProgress(0);
+    applyProgressBarVisual(0);
     setMenuOpen(false);
     if (currentSlideIdx > 0) {
       setCurrentSlideIdx((prev) => prev - 1);
@@ -294,6 +419,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       setCurrentSlideIdx(Math.max(0, prevStory.slides.length - 1));
     }
   };
+
+  keyHandlersRef.current.next = handleNextSlide;
+  keyHandlersRef.current.prev = handlePrevSlide;
 
   const handleTap = (e: React.MouseEvent<HTMLDivElement>) => {
     if (menuOpen) {
@@ -317,7 +445,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const handleHoldStart = () => {
     setIsHoldPaused(true);
-    elapsedBeforePauseRef.current = (progress / 100) * activeSlideDurationMs;
+    elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
     if (timerRef.current) cancelAnimationFrame(timerRef.current);
   };
 
@@ -364,7 +492,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
   const handleOpenComments = () => {
     playClickSound();
-    elapsedBeforePauseRef.current = (progress / 100) * activeSlideDurationMs;
+    elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
     setMenuOpen(false);
     setCommentsSheetOpen(true);
     setTimeout(() => commentInputRef.current?.focus(), 120);
@@ -389,6 +517,23 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     setCommentInput('');
   };
 
+  const handleArchiveActiveSlide = () => {
+    if (!canDeleteCurrentSlide || !onArchiveMySlide) return;
+    playClickSound();
+    setMenuOpen(false);
+    const isLastSlide = activeStory.slides.length <= 1;
+    onArchiveMySlide(activeStory.id, activeSlide.id);
+    if (isLastSlide) {
+      onClose();
+    } else {
+      applyProgressBarVisual(0);
+      elapsedBeforePauseRef.current = 0;
+      if (currentSlideIdx >= activeStory.slides.length - 1) {
+        setCurrentSlideIdx(Math.max(0, activeStory.slides.length - 2));
+      }
+    }
+  };
+
   const handleDeleteActiveSlide = () => {
     if (!canDeleteCurrentSlide) return;
     playClickSound();
@@ -398,7 +543,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     if (isLastSlide) {
       onClose();
     } else {
-      setProgress(0);
+      applyProgressBarVisual(0);
       elapsedBeforePauseRef.current = 0;
       if (currentSlideIdx >= activeStory.slides.length - 1) {
         setCurrentSlideIdx(Math.max(0, activeStory.slides.length - 2));
@@ -406,9 +551,31 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
     }
   };
 
+  const handleSaveCurrentSlideToHighlight = async () => {
+    if (!onSaveSlideToHighlight || isSavingToHighlight) return;
+    playClickSound();
+    setMenuOpen(false);
+    setIsSavingToHighlight(true);
+    try {
+      await onSaveSlideToHighlight(activeSlide);
+      setHighlightSavedNotice(true);
+      setTimeout(() => setHighlightSavedNotice(false), 2400);
+    } finally {
+      setIsSavingToHighlight(false);
+    }
+  };
+
+  const handleDeleteCurrentHighlight = async () => {
+    if (!isHighlight || !onDeleteHighlight) return;
+    playClickSound();
+    setMenuOpen(false);
+    await onDeleteHighlight(activeStory.id);
+    onClose();
+  };
+
   const ambientPreviewUrl =
     activeSlide.mediaType === 'video'
-      ? activeSlide.cloudinary?.thumbnailUrl || activeStory.userAvatar || ''
+      ? resolvedVideoPoster || activeStory.userAvatar || ''
       : activeSlide.mediaUrl;
 
   return (
@@ -426,36 +593,61 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
       >
         {/* Subtle ambient backdrop on wide desktop screens */}
         {ambientPreviewUrl && (
-          <img
+          <SmartImage
             src={ambientPreviewUrl}
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"
+            preset="thumb"
+            sizes="240px"
             className="hidden md:block absolute inset-0 w-full h-full object-cover scale-110 blur-3xl opacity-35 pointer-events-none"
           />
         )}
 
         {activeSlide.mediaType === 'video' ? (
-          activeSlide.mediaUrl ? (
-            <video
+          activeSlide.mediaUrl && !mediaLoadError ? (
+            <AdaptiveVideo
               ref={videoRef}
               key={activeSlide.id}
               src={activeSlide.mediaUrl}
+              poster={resolvedVideoPoster}
               autoPlay
               muted={isMuted}
               playsInline
               loop
+              onError={() => setMediaLoadError(true)}
               className="relative z-10 w-full h-full object-cover md:object-contain"
             />
-          ) : null
-        ) : activeSlide.mediaUrl ? (
-          <img
+          ) : (
+            <div className="relative z-10 flex flex-col items-center justify-center gap-2 text-zinc-400 px-6 text-center">
+              <Loader2 size={22} className={mediaLoadError ? 'hidden' : 'animate-spin text-[#00FF88]'} />
+              {mediaLoadError && (
+                <p className="text-xs">
+                  {language === 'hi'
+                    ? 'वीडियो लोड नहीं हो सका। कृपया इंटरनेट जाँचें।'
+                    : 'Could not load video. Please check connection.'}
+                </p>
+              )}
+            </div>
+          )
+        ) : activeSlide.mediaUrl && !mediaLoadError ? (
+          <SmartImage
             src={activeSlide.mediaUrl}
             alt={activeSlide.caption || 'Story'}
             referrerPolicy="no-referrer"
+            preset="full"
+            sizes="(max-width: 480px) 100vw, 430px"
+            priority
+            onError={() => setMediaLoadError(true)}
             className="relative z-10 w-full h-full object-cover md:object-contain"
           />
-        ) : null}
+        ) : (
+          <div className="relative z-10 text-xs text-zinc-400 px-6 text-center">
+            {language === 'hi'
+              ? 'फोटो लोड नहीं हो सकी। कृपया दोबारा प्रयास करें।'
+              : 'Could not load photo. Please try again.'}
+          </div>
+        )}
 
         {/* Top & Bottom Scrim Gradients for high legibility */}
         <div className="absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-black/80 via-black/40 to-transparent z-10 pointer-events-none" />
@@ -464,12 +656,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
 
       {/* Top Overlay: Story Progress Bar + Header (Profile Photo + Username + Blue Tick + Time on Left, Three-Dot Menu + Close on Right) */}
       <div className="relative z-20 w-full pt-3 sm:pt-4 px-3.5 sm:px-6 pointer-events-none">
-        {/* 1. Top Story Progress Bar */}
+        {/* 1. Top Story Progress Bar (GPU scaleX transform - zero layout thrashing) */}
         <div className="flex items-center gap-1.5 w-full">
           {activeStory.slides.map((slide, idx) => {
-            let fillPercent = 0;
-            if (idx < currentSlideIdx) fillPercent = 100;
-            else if (idx === currentSlideIdx) fillPercent = progress;
+            const isActiveBar = idx === currentSlideIdx;
+            const initialScale =
+              idx < currentSlideIdx ? 1 : isActiveBar ? Math.max(0, Math.min(1, progressRef.current / 100)) : 0;
 
             return (
               <div
@@ -477,8 +669,9 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 className="flex-1 h-[3px] bg-white/30 rounded-full overflow-hidden backdrop-blur-sm"
               >
                 <div
-                  className="h-full bg-white transition-all duration-75 ease-linear rounded-full shadow-[0_0_8px_rgba(255,255,255,0.45)]"
-                  style={{ width: `${fillPercent}%` }}
+                  ref={isActiveBar ? activeProgressBarRef : null}
+                  className="w-full h-full bg-white origin-left rounded-full shadow-[0_0_8px_rgba(255,255,255,0.45)]"
+                  style={{ transform: `scaleX(${initialScale})` }}
                 />
               </div>
             );
@@ -496,10 +689,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
             <div className="w-10 h-10 rounded-full p-[2px] bg-gradient-to-tr from-[#00FF88] via-[#00E5FF] to-[#0095F6] shrink-0 shadow-md">
               <div className="w-full h-full rounded-full bg-black p-[1.5px] overflow-hidden">
                 {activeStory.userAvatar ? (
-                  <img
+                  <SmartImage
                     src={activeStory.userAvatar}
                     alt={activeStory.username}
                     referrerPolicy="no-referrer"
+                    preset="avatar"
+                    sizes="44px"
                     className="w-full h-full rounded-full object-cover"
                   />
                 ) : (
@@ -549,7 +744,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 e.stopPropagation();
                 playClickSound();
                 if (!menuOpen) {
-                  elapsedBeforePauseRef.current = (progress / 100) * activeSlideDurationMs;
+                  elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
                 }
                 setMenuOpen((prev) => !prev);
               }}
@@ -610,7 +805,7 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   onClick={() => {
                     playClickSound();
                     if (!manualPaused) {
-                      elapsedBeforePauseRef.current = (progress / 100) * activeSlideDurationMs;
+                      elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
                     }
                     setManualPaused((prev) => !prev);
                     setMenuOpen(false);
@@ -633,15 +828,49 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                   </span>
                 </button>
 
-                {canDeleteCurrentSlide ? (
+                {isHighlight && onDeleteHighlight ? (
                   <button
                     type="button"
-                    onClick={handleDeleteActiveSlide}
+                    onClick={() => void handleDeleteCurrentHighlight()}
                     className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors"
                   >
                     <Trash2 size={15} />
-                    <span>{language === 'hi' ? 'स्टोरी हटाएँ' : 'Delete Story'}</span>
+                    <span>{language === 'hi' ? 'हाइलाइट हटाएँ' : 'Delete Highlight'}</span>
                   </button>
+                ) : canDeleteCurrentSlide ? (
+                  <>
+                    {onSaveSlideToHighlight && (
+                      <button
+                        type="button"
+                        disabled={isSavingToHighlight}
+                        onClick={() => void handleSaveCurrentSlideToHighlight()}
+                        className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#00FF88] hover:bg-emerald-500/15 flex items-center gap-2.5 transition-colors disabled:opacity-50"
+                      >
+                        <Bookmark size={15} />
+                        <span>
+                          {language === 'hi' ? 'हाइलाइट में सेव करें' : 'Save to Highlight'}
+                        </span>
+                      </button>
+                    )}
+                    {onArchiveMySlide && (
+                      <button
+                        type="button"
+                        onClick={handleArchiveActiveSlide}
+                        className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-[#00E5FF] hover:bg-cyan-500/15 flex items-center gap-2.5 transition-colors"
+                      >
+                        <Archive size={15} />
+                        <span>{language === 'hi' ? 'स्टोरी आर्काइव करें' : 'Archive Story'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleDeleteActiveSlide}
+                      className="w-full px-3.5 py-2.5 text-left text-xs font-semibold text-rose-400 hover:bg-rose-500/15 flex items-center gap-2.5 transition-colors"
+                    >
+                      <Trash2 size={15} />
+                      <span>{language === 'hi' ? 'स्टोरी हटाएँ' : 'Delete Story'}</span>
+                    </button>
+                  </>
                 ) : (
                   <button
                     type="button"
@@ -697,9 +926,39 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
           </div>
         )}
 
+        {highlightSavedNotice && (
+          <div className="text-center text-xs text-[#00FF88] font-semibold animate-fadeIn drop-shadow">
+            {language === 'hi'
+              ? 'प्रोफ़ाइल हाइलाइट में स्थायी सेव हो गया ✓'
+              : 'Saved permanently to Profile Highlights ✓'}
+          </div>
+        )}
+
         {reportNotice && (
           <div className="text-center text-xs text-amber-300 font-semibold animate-fadeIn drop-shadow">
             {language === 'hi' ? 'रिपोर्ट दर्ज कर ली गई है।' : 'Story reported.'}
+          </div>
+        )}
+
+        {/* Owner-Only Seen List Trigger (Real-Time Firebase Viewers) */}
+        {isOwnActiveStory && (
+          <div className="max-w-2xl mx-auto w-full flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                playClickSound();
+                elapsedBeforePauseRef.current = (progressRef.current / 100) * activeSlideDurationMs;
+                setMenuOpen(false);
+                setViewersSheetOpen(true);
+              }}
+              className="px-3.5 py-1.5 rounded-full bg-white/12 hover:bg-white/20 backdrop-blur-md border border-white/20 text-white text-xs font-semibold flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+            >
+              <Eye size={14} className="text-[#00FF88]" />
+              <span className="tabular-nums">{currentSlideViewers.length}</span>
+              <span className="text-white/80">
+                {language === 'hi' ? 'लोगों ने देखा' : 'viewed'}
+              </span>
+            </button>
           </div>
         )}
 
@@ -812,10 +1071,12 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 currentSlideComments.map((c) => (
                   <div key={c.id} className="flex items-start gap-2.5">
                     {c.avatar ? (
-                      <img
+                      <SmartImage
                         src={c.avatar}
                         alt={c.username}
                         referrerPolicy="no-referrer"
+                        preset="avatar"
+                        sizes="36px"
                         className="w-8 h-8 rounded-full object-cover border border-zinc-800 shrink-0"
                       />
                     ) : (
@@ -861,6 +1122,85 @@ export const StoryViewerModal: React.FC<StoryViewerModalProps> = ({
                 {language === 'hi' ? 'भेजें' : 'Post'}
               </button>
             </form>
+          </div>
+        </div>
+      )}
+      {/* Story Viewers (Seen List) Bottom Sheet - Owner Only */}
+      {viewersSheetOpen && isOwnActiveStory && (
+        <div
+          className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-end justify-center"
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={() => setViewersSheetOpen(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl bg-[#121418] border-t border-white/15 rounded-t-3xl p-4 pb-6 shadow-2xl animate-slideUp max-h-[65dvh] flex flex-col"
+          >
+            <div className="w-10 h-1 bg-zinc-700 rounded-full mx-auto mb-3 shrink-0" />
+            <div className="flex items-center justify-between pb-2.5 border-b border-zinc-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <Eye size={16} className="text-[#00FF88]" />
+                <h4 className="text-sm font-bold text-white">
+                  {language === 'hi'
+                    ? `स्टोरी देखने वाले (${currentSlideViewers.length})`
+                    : `Viewers (${currentSlideViewers.length})`}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setViewersSheetOpen(false)}
+                className="p-1.5 text-zinc-400 hover:text-white rounded-full"
+                aria-label={language === 'hi' ? 'बंद करें' : 'Close viewers'}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto py-3 space-y-3 min-h-[140px]">
+              {loadingViewers ? (
+                <div className="h-full min-h-[120px] flex items-center justify-center gap-2 text-zinc-400 text-xs">
+                  <Loader2 size={18} className="animate-spin text-[#00FF88]" />
+                  <span>{language === 'hi' ? 'लोड हो रहा है...' : 'Loading viewers...'}</span>
+                </div>
+              ) : currentSlideViewers.length === 0 ? (
+                <div className="h-full min-h-[120px] flex flex-col items-center justify-center text-center text-zinc-500 text-xs">
+                  <Eye size={24} className="mb-2 opacity-60" />
+                  <p>
+                    {language === 'hi'
+                      ? 'अभी तक किसी ने यह स्टोरी नहीं देखी है।'
+                      : 'No one has viewed this story yet.'}
+                  </p>
+                </div>
+              ) : (
+                currentSlideViewers.map((viewer) => (
+                  <div key={viewer.viewerUid} className="flex items-center gap-3">
+                    {viewer.viewerAvatar ? (
+                      <SmartImage
+                        src={viewer.viewerAvatar}
+                        alt={viewer.viewerUsername}
+                        referrerPolicy="no-referrer"
+                        preset="avatar"
+                        sizes="40px"
+                        className="w-9 h-9 rounded-full object-cover border border-zinc-800 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-9 h-9 rounded-full bg-zinc-800 flex items-center justify-center text-xs font-bold text-[#00FF88] shrink-0">
+                        {viewer.viewerUsername.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-bold text-white truncate">
+                        @{viewer.viewerUsername}
+                      </p>
+                      <p className="text-[10px] text-zinc-500">
+                        {formatStoryPostTime(viewer.seenAt, undefined, language)}
+                      </p>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           </div>
         </div>
       )}

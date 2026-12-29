@@ -5,6 +5,10 @@ import {
   disableNetwork,
   enableNetwork,
   setLogLevel,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  persistentSingleTabManager,
+  memoryLocalCache,
   doc,
   getDocFromServer,
   type Firestore,
@@ -23,24 +27,44 @@ if (typeof window !== 'undefined') {
 }
 
 // Initialize Firestore with forced long-polling so proxied/iframe browsers connect
-// immediately via XHR long-polling without a 10-second WebChannel stream stall.
+// immediately via XHR long-polling without a 10-second WebChannel stream stall, plus
+// persistent local cache (IndexedDB) so repeat loads cut redundant reads while keeping
+// full real-time onSnapshot deltas intact.
 function createFirestoreInstance(): Firestore {
   const databaseId = firebaseConfig.firestoreDatabaseId || undefined;
-  try {
-    if (typeof window !== 'undefined') {
-      return initializeFirestore(
-        app,
-        {
-          experimentalForceLongPolling: true,
-          experimentalLongPollingOptions: { timeoutSeconds: 15 },
-          ignoreUndefinedProperties: true,
-        },
-        databaseId
-      );
+  const baseSettings = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 15 },
+    ignoreUndefinedProperties: true,
+  };
+
+  if (typeof window !== 'undefined') {
+    const cacheCandidates = [
+      () => persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      () => persistentLocalCache({ tabManager: persistentSingleTabManager({}) }),
+      () => memoryLocalCache(),
+    ];
+
+    for (const makeCache of cacheCandidates) {
+      try {
+        return initializeFirestore(
+          app,
+          {
+            ...baseSettings,
+            localCache: makeCache(),
+          },
+          databaseId
+        );
+      } catch {
+        // Fallback to next cache mode (e.g., private browsing blocking IndexedDB)
+      }
     }
+  }
+
+  try {
     return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
   } catch {
-    return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    return getFirestore(app);
   }
 }
 

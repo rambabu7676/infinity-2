@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import confetti from 'canvas-confetti';
 import {
   X,
@@ -16,12 +16,18 @@ import {
 import { StorySlide } from '../types';
 import { SOUND_TRACKS } from '../data/mockReels';
 import { playClickSound, playWinChime } from '../utils/audio';
-import { uploadMediaToCloudinary } from '../utils/cloudinary';
+import { SmartImage } from './SmartImage';
+import {
+  uploadMediaToCloudinary,
+  isValidCloudinaryMediaUrl,
+  formatUploadErrorMessage,
+  getCloudinaryVideoThumbnailUrl,
+} from '../utils/cloudinary';
 
 interface StoryCreateModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddStorySlide: (slide: StorySlide) => void;
+  onAddStorySlide: (slide: StorySlide) => Promise<void> | void;
   username: string;
 }
 
@@ -56,6 +62,14 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const cameraInputRef = useRef<HTMLInputElement>(null);
 
+  useEffect(() => {
+    return () => {
+      if (customMediaUrl && customMediaUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(customMediaUrl);
+      }
+    };
+  }, [customMediaUrl]);
+
   if (!isOpen) return null;
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -84,7 +98,14 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
       let finalMediaUrl = customMediaUrl || selectedBg;
       let cloudinaryData = undefined;
 
-      // Real Cloudinary Upload for photo or video
+      // Real Cloudinary Upload required for any selected photo or video
+      const isCustomLocal = Boolean(
+        customMediaUrl && (customMediaUrl.startsWith('blob:') || customMediaUrl.startsWith('data:'))
+      );
+      if (isCustomLocal && !mediaFile) {
+        throw new Error('Cloudinary upload service is unavailable');
+      }
+
       if (mediaFile) {
         const cloudResult = await uploadMediaToCloudinary(mediaFile, {
           folder: 'stories',
@@ -92,6 +113,9 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
           maxDimension: 1080,
         });
         finalMediaUrl = cloudResult.optimizedUrl || cloudResult.secureUrl;
+        if (!isValidCloudinaryMediaUrl(finalMediaUrl)) {
+          throw new Error('Cloudinary did not return a valid media URL');
+        }
         cloudinaryData = cloudResult;
       }
 
@@ -102,8 +126,13 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
         cloudinaryData.duration > 0
           ? Math.min(30, Math.max(5, Math.round(cloudinaryData.duration)))
           : 5;
+      const enrichedCloudinary =
+        cloudinaryData && mediaType === 'video' && !cloudinaryData.thumbnailUrl && finalMediaUrl.includes('res.cloudinary.com')
+          ? { ...cloudinaryData, thumbnailUrl: getCloudinaryVideoThumbnailUrl(finalMediaUrl) }
+          : cloudinaryData;
+
       const newSlide: StorySlide = {
-        id: `slide-${now}`,
+        id: `slide-${now}-${Math.random().toString(36).slice(2, 7)}`,
         mediaUrl: finalMediaUrl,
         mediaType: mediaType,
         duration: videoDurationSec,
@@ -112,8 +141,10 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
         createdAt: 'Just now',
         timestamp: now,
         expiresAt: now + 24 * 60 * 60 * 1000,
-        cloudinary: cloudinaryData,
+        cloudinary: enrichedCloudinary,
       };
+
+      await onAddStorySlide(newSlide);
 
       playWinChime();
       try {
@@ -127,7 +158,9 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
         // fallback
       }
 
-      onAddStorySlide(newSlide);
+      if (customMediaUrl && customMediaUrl.startsWith('blob:')) {
+        URL.revokeObjectURL(customMediaUrl);
+      }
       setCustomMediaUrl(null);
       setMediaFile(null);
       setCaption('');
@@ -137,7 +170,7 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
     } catch (err: any) {
       console.error('Story upload error:', err);
       setIsPosting(false);
-      setErrorMsg(err?.message || 'स्टोरी अपलोड करने में समस्या आई। कृपया पुनः प्रयास करें।');
+      setErrorMsg(formatUploadErrorMessage(err, true));
     }
   };
 
@@ -319,7 +352,13 @@ export const StoryCreateModal: React.FC<StoryCreateModalProps> = ({
                     : 'border-zinc-800 opacity-70 hover:opacity-100'
                 }`}
               >
-                <img src={bg.url} alt={bg.name} className="w-full h-full object-cover" />
+                <SmartImage
+                  src={bg.url}
+                  alt={bg.name}
+                  preset="avatar"
+                  sizes="48px"
+                  className="w-full h-full object-cover"
+                />
               </button>
             ))}
           </div>

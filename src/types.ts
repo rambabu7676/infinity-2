@@ -37,6 +37,7 @@ export interface ReelItem {
   likesCount: number;
   comments: string;
   shares: string;
+  sharesCount?: number;
   title: string;
   user: string;
   userAvatar: string;
@@ -54,6 +55,10 @@ export interface ReelItem {
   reportsCount?: number; // Community reports (Auto-hides if >= 7)
   isAutoHidden?: boolean; // Hidden from public feed if reported >= 7 times
   isAccountHidden?: boolean; // Hidden while owner account is deactivated or pending deletion
+  isArchived?: boolean; // Hidden from public feed when archived by owner
+  isDeleted?: boolean; // Hidden from public feed when moved to Recently Deleted
+  archivedAt?: number | null;
+  deletedAt?: number | null;
   dislikesCount?: number;
   isDisliked?: boolean;
   cloudinary?: {
@@ -122,6 +127,13 @@ export interface UserProfile {
   profileColor?: 'green' | 'pink';
   highlights?: ProfileHighlight[];
   storyArchive?: StorySlide[];
+  notificationSettings?: NotificationSettings;
+  isAccountRestricted?: boolean;
+  isAccountSuspended?: boolean;
+  safetyWarningCount?: number;
+  lastWarningAt?: number | null;
+  safetyStatus?: 'good' | 'warned' | 'restricted' | 'suspended';
+  privacySettings?: PrivacySettings;
 }
 
 export interface RewardsOfferConfig {
@@ -207,9 +219,39 @@ export interface StoryItem {
   slides: StorySlide[];
 }
 
+export interface StoryViewerRecord {
+  viewerUid: string;
+  viewerUsername: string;
+  viewerAvatar?: string;
+  seenAt: number;
+  latestSlideTs?: number;
+  slideIds?: string[];
+}
+
+export type NotificationType =
+  | 'like'
+  | 'comment'
+  | 'reply'
+  | 'follow'
+  | 'follow_request'
+  | 'mention'
+  | 'message'
+  | 'safety_warning';
+
+export interface NotificationSettings {
+  enabled: boolean;
+  likes: boolean;
+  comments: boolean;
+  replies: boolean;
+  follows: boolean;
+  mentions: boolean;
+  messages?: boolean;
+  inAppAlerts: boolean;
+}
+
 export interface NotificationItem {
   id: string;
-  type: 'like' | 'comment' | 'follow';
+  type: NotificationType;
   actorUid: string;
   actorUsername: string;
   actorName?: string;
@@ -217,7 +259,10 @@ export interface NotificationItem {
   recipientUid: string;
   reelId?: string;
   reelTitle?: string;
+  commentId?: string;
+  replyId?: string;
   commentText?: string;
+  targetType?: 'reel' | 'post' | 'profile' | 'comment' | 'reply' | 'message' | 'follow_request';
   message: string;
   read: boolean;
   createdAt: number;
@@ -232,6 +277,88 @@ export interface BlockedUserEntry {
   blockedName?: string;
   blockedAvatar?: string;
   blockedAt: number;
+}
+
+export interface MutedUserEntry {
+  ownerUid: string;
+  mutedUid?: string;
+  mutedUsername: string;
+  mutedName?: string;
+  mutedAvatar?: string;
+  mutePosts: boolean;
+  muteStories: boolean;
+  mutedAt: number;
+}
+
+export interface RestrictedUserEntry {
+  ownerUid: string;
+  restrictedUid?: string;
+  restrictedUsername: string;
+  restrictedName?: string;
+  restrictedAvatar?: string;
+  restrictedAt: number;
+}
+
+export type SafetyTargetType = 'reel' | 'post' | 'user' | 'comment' | 'message';
+
+export type SafetyReportCategory =
+  | 'spam'
+  | 'fake_account'
+  | 'harassment'
+  | 'hate_speech'
+  | 'nudity'
+  | 'scam'
+  | 'impersonation'
+  | 'violence'
+  | 'other';
+
+export type SafetyReportStatus = 'pending' | 'under_review' | 'action_taken' | 'dismissed';
+
+export type SafetyAdminAction =
+  | 'none'
+  | 'dismiss'
+  | 'warn_user'
+  | 'hide_content'
+  | 'restore_content'
+  | 'restrict_account'
+  | 'suspend_account'
+  | 'restore_account';
+
+export interface SafetyReportRecord {
+  id: string;
+  targetType: SafetyTargetType;
+  targetId: string;
+  targetUid?: string;
+  targetUsername: string;
+  reporterUid: string;
+  reporterUsername: string;
+  category: SafetyReportCategory;
+  reason: string;
+  details?: string;
+  riskScore: number;
+  riskFlags: string[];
+  severity: 'low' | 'medium' | 'high' | 'critical';
+  status: SafetyReportStatus;
+  adminAction: SafetyAdminAction;
+  adminNote?: string;
+  reviewedBy?: string;
+  reviewedAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ModerationActionLog {
+  id: string;
+  reportId: string;
+  targetType: SafetyTargetType;
+  targetId: string;
+  targetUid?: string;
+  targetUsername: string;
+  action: SafetyAdminAction;
+  note?: string;
+  adminUid: string;
+  adminEmail: string;
+  createdAt: number;
 }
 
 export interface FollowListUser {
@@ -258,4 +385,187 @@ export interface FollowRequestItem {
 
 export type ActiveTab = 'Home' | 'Search' | 'Create' | 'Reels' | 'Profile';
 export type FeedType = 'ForYou' | 'Following';
+
+export type VaultItemType = 'reel' | 'post' | 'story';
+export type VaultItemStatus = 'archived' | 'deleted';
+
+export type CloudinaryDeleteStatus =
+  | 'kept'
+  | 'pending_backup'
+  | 'blocked_shared_ref'
+  | 'blocked_no_secret'
+  | 'verified_deleted'
+  | 'failed';
+
+export interface ContentVaultItem {
+  id: string;
+  itemType: VaultItemType;
+  originalId: string;
+  storyId?: string;
+  ownerUid: string;
+  ownerUsername: string;
+  status: VaultItemStatus;
+  archivedAt?: number | null;
+  deletedAt?: number | null;
+  permanentDeleteAt?: number | null; // deletedAt + 30 days
+  title: string;
+  mediaUrl: string;
+  mediaType: 'image' | 'video';
+  posterUrl?: string;
+  cloudinary?: {
+    publicId: string;
+    resourceType: 'video' | 'image';
+    format?: string;
+    bytes?: number;
+    width?: number;
+    height?: number;
+    duration?: number;
+    secureUrl: string;
+    optimizedUrl: string;
+    thumbnailUrl?: string;
+    createdAt?: string;
+  } | null;
+  reelBackup?: ReelItem | null;
+  postBackup?: {
+    id: string;
+    uid?: string;
+    caption: string;
+    user: string;
+    userAvatar: string;
+    mediaUrl: string;
+    mediaType: 'image' | 'video';
+    posterUrl?: string;
+    likesCount: number;
+    commentsCount: number;
+    timestamp: number;
+    createdAt: string;
+    cloudinary?: ReelItem['cloudinary'] | null;
+  } | null;
+  storySlideBackup?: StorySlide | null;
+  storyMetaBackup?: {
+    userId: string;
+    username: string;
+    userAvatar: string;
+    isBlueTick?: boolean;
+  } | null;
+  cloudinaryDeleteStatus?: CloudinaryDeleteStatus;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface DeletedBackupManifest {
+  id: string;
+  ownerUid: string;
+  ownerUsername: string;
+  itemType: VaultItemType;
+  originalId: string;
+  title: string;
+  mediaUrl: string;
+  cloudinaryPublicId?: string | null;
+  cloudinaryResourceType?: 'image' | 'video' | null;
+  cloudinaryDeleteStatus: CloudinaryDeleteStatus;
+  sharedRefFound: boolean;
+  userDownloadedBackup?: boolean;
+  backupCreatedAt: number;
+}
 export type CreateMode = 'Post' | 'Reel' | 'Live';
+
+export interface ChatParticipantProfile {
+  uid: string;
+  username: string;
+  name: string;
+  avatarUrl: string;
+}
+
+export interface ConversationItem {
+  id: string;
+  participants: string[];
+  participantUsernames: string[];
+  participantProfiles: Record<string, ChatParticipantProfile>;
+  lastMessageText: string;
+  lastMessageSenderUid: string;
+  lastMessageAt: number;
+  unreadBy: Record<string, number>;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface PrivateMessageItem {
+  id: string;
+  conversationId: string;
+  senderUid: string;
+  senderUsername: string;
+  recipientUid: string;
+  text: string;
+  createdAt: number;
+  readAt: number | null;
+}
+
+export type VisibilityAudience = 'everyone' | 'followers' | 'only_me';
+
+export interface PrivacySettings {
+  profileVisibility: VisibilityAudience;
+  postsVisibility: VisibilityAudience;
+  activityVisibility: VisibilityAudience;
+  showOnlineStatus: boolean;
+  showLastSeen: boolean;
+  requireFollowApproval: boolean;
+}
+
+export interface UserPresence {
+  uid: string;
+  username: string;
+  isOnline: boolean;
+  lastSeenAt: number;
+  showOnlineStatus: boolean;
+  showLastSeen: boolean;
+  updatedAt: number;
+}
+
+export interface ReelWatchStat {
+  totalSec: number;
+  count: number;
+  completed: boolean;
+  lastAt: number;
+}
+
+export interface RecommendationProfile {
+  uid: string;
+  preferredHashtags: Record<string, number>;
+  preferredCreators: Record<string, number>;
+  preferredSounds: Record<string, number>;
+  notInterestedReelIds: string[];
+  notInterestedCreators: string[];
+  recentSeenReels: Record<string, number>;
+  watchStats: Record<string, ReelWatchStat>;
+  sharedReelIds: string[];
+  commentedReelIds: string[];
+  totalWatchSeconds: number;
+  updatedAt: number;
+}
+
+export type RecommendationSignalType =
+  | 'watch'
+  | 'like'
+  | 'unlike'
+  | 'comment'
+  | 'save'
+  | 'unsave'
+  | 'share'
+  | 'follow'
+  | 'dislike'
+  | 'undislike'
+  | 'not_interested';
+
+export interface RecommendationSignalEvent {
+  type: RecommendationSignalType;
+  reel?: ReelItem;
+  creatorUsername?: string;
+  watchSeconds?: number;
+  durationSeconds?: number;
+  completed?: boolean;
+  timestamp?: number;
+}
+
+
+

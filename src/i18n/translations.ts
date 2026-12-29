@@ -494,7 +494,10 @@ export interface TranslationBundle {
     viewRepliesBtn: (count: number) => string;
     hideRepliesBtn: string;
     deleteCommentBtn: string;
+    reportCommentBtn: string;
     commentDeletedNotice: string;
+    commentReportedNotice: string;
+    commentReportDuplicateNotice: string;
     loadingComments: string;
     guestCommentLikeAlert: string;
     guestCommentReplyAlert: string;
@@ -1141,7 +1144,10 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       viewRepliesBtn: (count) => `जवाब देखें (${count})`,
       hideRepliesBtn: 'जवाब छिपाएँ',
       deleteCommentBtn: 'मिटाएँ',
+      reportCommentBtn: 'रिपोर्ट करें',
       commentDeletedNotice: 'कमेंट मिटाया गया',
+      commentReportedNotice: 'कमेंट की रिपोर्ट दर्ज हो गई',
+      commentReportDuplicateNotice: 'आप पहले ही रिपोर्ट कर चुके हैं',
       loadingComments: 'कमेंट्स लोड हो रहे हैं...',
       guestCommentLikeAlert: 'लॉगिन करें',
       guestCommentReplyAlert: 'लॉगिन करें',
@@ -1797,7 +1803,10 @@ export const translations: Record<AppLanguage, TranslationBundle> = {
       viewRepliesBtn: (count) => `View replies (${count})`,
       hideRepliesBtn: 'Hide replies',
       deleteCommentBtn: 'Delete',
+      reportCommentBtn: 'Report',
       commentDeletedNotice: 'Comment deleted',
+      commentReportedNotice: 'Comment reported',
+      commentReportDuplicateNotice: 'Already reported',
       loadingComments: 'Loading comments...',
       guestCommentLikeAlert: 'Please log in',
       guestCommentReplyAlert: 'Please log in',

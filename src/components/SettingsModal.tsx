@@ -34,10 +34,18 @@ import {
   Users,
   Settings2,
   Info,
+  Archive,
+  Bell,
+  VolumeX,
+  ShieldAlert,
 } from 'lucide-react';
 import { playClickSound, playWinChime } from '../utils/audio';
+import { normalizeNotificationSettings } from '../utils/notifications';
+import { normalizePrivacySettings } from '../utils/privacy';
 import { getCloudinaryConfig, uploadMediaToCloudinary, CloudinaryUploadResult } from '../utils/cloudinary';
 import { saveFeedbackToFirebase } from '../firebase/services';
+import { SmartImage } from './SmartImage';
+import { AdminSafetyModal } from './AdminSafetyModal';
 import {
   claimBadgeRewardTransaction,
   DEFAULT_REWARDS_CONFIG,
@@ -49,9 +57,14 @@ import {
   UserProfile,
   FeedbackItem,
   BlockedUserEntry,
+  MutedUserEntry,
+  RestrictedUserEntry,
   AppLanguage,
   FollowRequestItem,
   RewardsOfferConfig,
+  NotificationSettings,
+  PrivacySettings,
+  VisibilityAudience,
 } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 import { SUPPORTED_LANGUAGES } from '../i18n/translations';
@@ -73,6 +86,10 @@ interface SettingsModalProps {
   onCancelDeletion?: () => Promise<void>;
   blockedUsers?: BlockedUserEntry[];
   onUnblockUser?: (username: string) => Promise<void> | void;
+  mutedUsers?: MutedUserEntry[];
+  onUnmuteUser?: (username: string) => Promise<void> | void;
+  restrictedUsers?: RestrictedUserEntry[];
+  onUnrestrictUser?: (username: string) => Promise<void> | void;
   followRequests?: FollowRequestItem[];
   onAcceptFollowRequest?: (req: FollowRequestItem) => Promise<void> | void;
   onDeclineFollowRequest?: (req: FollowRequestItem) => Promise<void> | void;
@@ -81,8 +98,14 @@ interface SettingsModalProps {
   serverTimeOffsetMs?: number;
   onProfileUpdated?: (profile: UserProfile) => void;
   onRewardsConfigUpdated?: (config: RewardsOfferConfig) => void;
-  initialSubModal?: 'badges-rewards' | null;
+  initialSubModal?: 'badges-rewards' | 'notification-settings' | null;
   onShowToast?: (title: string, desc: string) => void;
+  onOpenArchive?: () => void;
+  onOpenRecentlyDeleted?: () => void;
+  notificationSettings?: NotificationSettings;
+  onUpdateNotificationSettings?: (next: NotificationSettings) => Promise<void> | void;
+  privacySettings?: PrivacySettings;
+  onUpdatePrivacySettings?: (next: PrivacySettings) => Promise<void> | void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
@@ -102,6 +125,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onCancelDeletion,
   blockedUsers = [],
   onUnblockUser,
+  mutedUsers = [],
+  onUnmuteUser,
+  restrictedUsers = [],
+  onUnrestrictUser,
   followRequests = [],
   onAcceptFollowRequest,
   onDeclineFollowRequest,
@@ -112,10 +139,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRewardsConfigUpdated,
   initialSubModal = null,
   onShowToast,
+  onOpenArchive,
+  onOpenRecentlyDeleted,
+  notificationSettings,
+  onUpdateNotificationSettings,
+  privacySettings,
+  onUpdatePrivacySettings,
 }) => {
   const { language, setLanguage, t } = useLanguage();
   const [activeSubModal, setActiveSubModal] = useState<
     | 'badges-rewards'
+    | 'notification-settings'
+    | 'privacy-controls'
     | 'privacy-policy'
     | 'daily-limits'
     | 'diamonds-rules'
@@ -124,12 +159,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     | 'support-feedback'
     | 'account-closure'
     | 'blocked-users'
+    | 'muted-users'
+    | 'restricted-users'
     | 'follow-requests'
     | 'about-app'
     | null
   >(initialSubModal);
   const [returnToGuide, setReturnToGuide] = useState(false);
   const [unblockingUsername, setUnblockingUsername] = useState<string | null>(null);
+  const [unmutingUsername, setUnmutingUsername] = useState<string | null>(null);
+  const [unrestrictingUsername, setUnrestrictingUsername] = useState<string | null>(null);
+  const [adminSafetyOpen, setAdminSafetyOpen] = useState(false);
   const [busyRequestUid, setBusyRequestUid] = useState<string | null>(null);
   const [accountClosureStep, setAccountClosureStep] = useState<
     'choice' | 'deactivate-confirm' | 'delete-duration' | 'delete-confirm'
@@ -198,8 +238,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   React.useEffect(() => {
     if (!isOpen || activeSubModal !== 'badges-rewards') return;
     setNowTickMs(Date.now());
-    const id = window.setInterval(() => setNowTickMs(Date.now()), 1000);
-    return () => window.clearInterval(id);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setNowTickMs(Date.now());
+      }
+    }, 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        setNowTickMs(Date.now());
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isOpen, activeSubModal]);
 
   // Helper to count words (max 300 words)
@@ -268,9 +321,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         <div className="p-3 bg-zinc-900/90 border border-zinc-800 rounded-2xl mb-3 flex items-center justify-between">
           <div className="flex items-center gap-2.5 min-w-0">
             {userProfile?.avatarUrl ? (
-              <img
+              <SmartImage
                 src={userProfile.avatarUrl}
                 alt={userProfile?.username || 'User'}
+                preset="avatar"
+                sizes="44px"
                 className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0"
               />
             ) : (
@@ -433,6 +488,73 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           )}
 
+          {/* Advanced Privacy & Presence Controls (Hidden for Guest Users) */}
+          {!isGuestUser && (
+            <div
+              onClick={() => {
+                playClickSound();
+                setActiveSubModal('privacy-controls');
+              }}
+              className="flex items-center justify-between p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <Shield size={18} className="text-[#00FF88]" />
+                <div>
+                  <span className="text-sm font-medium text-white block">
+                    {language === 'hi' ? 'गोपनीयता नियंत्रण' : 'Privacy Controls'}
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    {language === 'hi'
+                      ? 'प्रोफ़ाइल, पोस्ट, गतिविधि, ऑनलाइन व लास्ट सीन'
+                      : 'Profile, posts, activity, online & last seen'}
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Notification Settings (Hidden for Guest Users) */}
+          {!isGuestUser && (
+            <div
+              onClick={() => {
+                playClickSound();
+                setActiveSubModal('notification-settings');
+              }}
+              className="flex items-center justify-between p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <Bell size={18} className="text-[#00FF88]" />
+                <div>
+                  <span className="text-sm font-medium text-white block">
+                    {language === 'hi' ? 'नोटिफ़िकेशन सेटिंग्स' : 'Notification Settings'}
+                  </span>
+                  <span className="text-[11px] text-zinc-500">
+                    {language === 'hi'
+                      ? 'लाइक, कमेंट, रिप्लाई, फ़ॉलो और मेंशन नियंत्रित करें'
+                      : 'Control likes, comments, replies, follows & mentions'}
+                  </span>
+                </div>
+              </div>
+              <span
+                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                  normalizeNotificationSettings(notificationSettings || userProfile?.notificationSettings)
+                    .enabled
+                    ? 'bg-[#00FF88]/15 text-[#00FF88]'
+                    : 'bg-zinc-800 text-zinc-400'
+                }`}
+              >
+                {normalizeNotificationSettings(notificationSettings || userProfile?.notificationSettings)
+                  .enabled
+                  ? language === 'hi'
+                    ? 'चालू'
+                    : 'ON'
+                  : language === 'hi'
+                  ? 'बंद'
+                  : 'OFF'}
+              </span>
+            </div>
+          )}
+
           {/* Privacy Policy & Terms */}
           <div
             onClick={() => {
@@ -530,6 +652,51 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* Archive & Recently Deleted (Instagram-style Vault, Hidden for Guest Users) */}
+          {!isGuestUser && onOpenArchive && (
+            <div
+              onClick={() => {
+                playClickSound();
+                onOpenArchive();
+              }}
+              className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <Archive size={18} className="text-[#00E5FF]" />
+              <div className="flex-1">
+                <span className="text-sm text-zinc-200">
+                  {language === 'hi' ? 'आर्काइव (Archive)' : 'Archive'}
+                </span>
+                <p className="text-[11px] text-zinc-500">
+                  {language === 'hi'
+                    ? 'आपकी आर्काइव की गई पोस्ट, रील और स्टोरीज़'
+                    : 'Your archived posts, reels & stories'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isGuestUser && onOpenRecentlyDeleted && (
+            <div
+              onClick={() => {
+                playClickSound();
+                onOpenRecentlyDeleted();
+              }}
+              className="flex items-center gap-3 p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <Trash2 size={18} className="text-rose-400" />
+              <div className="flex-1">
+                <span className="text-sm text-zinc-200">
+                  {language === 'hi' ? 'हाल ही में हटाए गए (Recently Deleted)' : 'Recently Deleted'}
+                </span>
+                <p className="text-[11px] text-zinc-500">
+                  {language === 'hi'
+                    ? '30 दिनों तक Restore करें या सुरक्षित बैकअप के साथ हटाएँ'
+                    : 'Restore within 30 days or delete with safe backup'}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Blocked Users Management (Hidden for Guest Users) */}
           {!isGuestUser && (
             <div
@@ -548,6 +715,75 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {blockedUsers.length}
                 </span>
               )}
+            </div>
+          )}
+
+          {/* Muted Users Management */}
+          {!isGuestUser && (
+            <div
+              onClick={() => {
+                playClickSound();
+                setActiveSubModal('muted-users');
+              }}
+              className="flex items-center justify-between p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <VolumeX size={18} className="text-amber-400" />
+                <span className="text-sm font-medium text-zinc-200">
+                  {language === 'hi' ? 'म्यूट किए गए यूज़र्स' : 'Muted Accounts'}
+                </span>
+              </div>
+              {mutedUsers.length > 0 && (
+                <span className="text-[11px] font-bold bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded-full">
+                  {mutedUsers.length}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Restricted Users Management */}
+          {!isGuestUser && (
+            <div
+              onClick={() => {
+                playClickSound();
+                setActiveSubModal('restricted-users');
+              }}
+              className="flex items-center justify-between p-3 rounded-xl hover:bg-zinc-800/80 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <ShieldCheck size={18} className="text-cyan-400" />
+                <span className="text-sm font-medium text-zinc-200">
+                  {language === 'hi' ? 'सीमित (Restricted) यूज़र्स' : 'Restricted Accounts'}
+                </span>
+              </div>
+              {restrictedUsers.length > 0 && (
+                <span className="text-[11px] font-bold bg-cyan-500/20 text-cyan-300 px-2 py-0.5 rounded-full">
+                  {restrictedUsers.length}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Admin-only Safety Reports & Moderation Queue */}
+          {!isGuestUser && isAdmin && (
+            <div
+              onClick={() => {
+                playClickSound();
+                setAdminSafetyOpen(true);
+              }}
+              className="flex items-center justify-between p-3 rounded-xl bg-emerald-500/10 border border-[#00FF88]/30 hover:bg-emerald-500/15 cursor-pointer transition-colors"
+            >
+              <div className="flex items-center gap-3">
+                <ShieldAlert size={18} className="text-[#00FF88]" />
+                <div>
+                  <span className="text-sm font-bold text-white block">
+                    Admin Safety & Reports
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    {language === 'hi' ? 'रिपोर्ट समीक्षा और कार्रवाई पैनल' : 'Review reports & take actions'}
+                  </span>
+                </div>
+              </div>
             </div>
           )}
 
@@ -949,7 +1185,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 flex items-center justify-between gap-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <img
+                        <SmartImage
                           src={
                             entry.blockedAvatar ||
                             `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
@@ -957,6 +1193,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             )}`
                           }
                           alt={entry.blockedUsername}
+                          preset="avatar"
+                          sizes="40px"
                           className="w-9 h-9 rounded-full object-cover border border-zinc-700 shrink-0 bg-zinc-950"
                         />
                         <div className="min-w-0">
@@ -1003,6 +1241,174 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
       )}
 
+      {activeSubModal === 'muted-users' && !isGuestUser && (
+        <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 space-y-4 shadow-2xl text-white max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-zinc-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <VolumeX size={18} className="text-amber-400" />
+                <h4 className="text-base font-extrabold text-white">
+                  {language === 'hi' ? 'म्यूट किए गए यूज़र्स' : 'Muted Accounts'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubModal(null)}
+                className="p-1 text-zinc-400 hover:text-white rounded-full"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 no-scrollbar min-h-[140px]">
+              {mutedUsers.length === 0 ? (
+                <div className="py-10 text-center text-xs font-semibold text-zinc-400">
+                  {language === 'hi' ? 'अभी कोई यूज़र म्यूट नहीं है।' : 'No muted accounts.'}
+                </div>
+              ) : (
+                mutedUsers.map((entry) => {
+                  const isBusy = unmutingUsername === entry.mutedUsername;
+                  return (
+                    <div
+                      key={entry.mutedUsername}
+                      className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SmartImage
+                          src={entry.mutedAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(entry.mutedUsername)}`}
+                          alt={entry.mutedUsername}
+                          preset="avatar"
+                          sizes="40px"
+                          className="w-9 h-9 rounded-full object-cover border border-zinc-700 shrink-0 bg-zinc-950"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{entry.mutedName || entry.mutedUsername}</p>
+                          <p className="text-[11px] text-zinc-400 truncate">@{entry.mutedUsername}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          if (!onUnmuteUser) return;
+                          playClickSound();
+                          setUnmutingUsername(entry.mutedUsername);
+                          try {
+                            await onUnmuteUser(entry.mutedUsername);
+                          } finally {
+                            setUnmutingUsername(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs shrink-0 disabled:opacity-50"
+                      >
+                        {isBusy ? '...' : language === 'hi' ? 'अनम्यूट' : 'Unmute'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSubModal(null)}
+              className="w-full py-2.5 rounded-xl border border-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors shrink-0"
+            >
+              {t.common.close}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeSubModal === 'restricted-users' && !isGuestUser && (
+        <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 space-y-4 shadow-2xl text-white max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-zinc-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <ShieldCheck size={18} className="text-cyan-400" />
+                <h4 className="text-base font-extrabold text-white">
+                  {language === 'hi' ? 'सीमित (Restricted) यूज़र्स' : 'Restricted Accounts'}
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveSubModal(null)}
+                className="p-1 text-zinc-400 hover:text-white rounded-full"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-[11px] text-zinc-400 leading-relaxed -mt-2">
+              {language === 'hi'
+                ? 'सीमित यूज़र्स के कमेंट और नोटिफ़िकेशन दूसरों से छुपे रहते हैं।'
+                : 'Comments and notifications from restricted accounts stay hidden from you.'}
+            </p>
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 no-scrollbar min-h-[140px]">
+              {restrictedUsers.length === 0 ? (
+                <div className="py-10 text-center text-xs font-semibold text-zinc-400">
+                  {language === 'hi' ? 'अभी कोई यूज़र सीमित नहीं है।' : 'No restricted accounts.'}
+                </div>
+              ) : (
+                restrictedUsers.map((entry) => {
+                  const isBusy = unrestrictingUsername === entry.restrictedUsername;
+                  return (
+                    <div
+                      key={entry.restrictedUsername}
+                      className="p-2.5 rounded-xl bg-zinc-900/90 border border-zinc-800 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <SmartImage
+                          src={entry.restrictedAvatar || `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(entry.restrictedUsername)}`}
+                          alt={entry.restrictedUsername}
+                          preset="avatar"
+                          sizes="40px"
+                          className="w-9 h-9 rounded-full object-cover border border-zinc-700 shrink-0 bg-zinc-950"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">{entry.restrictedName || entry.restrictedUsername}</p>
+                          <p className="text-[11px] text-zinc-400 truncate">@{entry.restrictedUsername}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={async () => {
+                          if (!onUnrestrictUser) return;
+                          playClickSound();
+                          setUnrestrictingUsername(entry.restrictedUsername);
+                          try {
+                            await onUnrestrictUser(entry.restrictedUsername);
+                          } finally {
+                            setUnrestrictingUsername(null);
+                          }
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-cyan-400 hover:bg-cyan-300 text-black font-bold text-xs shrink-0 disabled:opacity-50"
+                      >
+                        {isBusy ? '...' : language === 'hi' ? 'हटाएँ' : 'Remove'}
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveSubModal(null)}
+              className="w-full py-2.5 rounded-xl border border-zinc-800 text-xs font-semibold text-zinc-300 hover:text-white hover:bg-zinc-800 transition-colors shrink-0"
+            >
+              {t.common.close}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isAdmin && userProfile && (
+        <AdminSafetyModal
+          isOpen={adminSafetyOpen}
+          onClose={() => setAdminSafetyOpen(false)}
+          adminProfile={userProfile}
+          onShowToast={onShowToast}
+        />
+      )}
+
       {activeSubModal && activeSubModal === 'follow-requests' && !isGuestUser && (
         <div className="fixed inset-0 z-60 bg-black/95 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-black border border-zinc-800 rounded-2xl p-5 space-y-4 shadow-2xl text-white max-h-[80vh] flex flex-col">
@@ -1045,7 +1451,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       className="p-3 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-2.5"
                     >
                       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <img
+                        <SmartImage
                           src={
                             req.requesterAvatar ||
                             `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(
@@ -1053,6 +1459,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             )}`
                           }
                           alt={req.requesterName || req.requesterUsername}
+                          preset="avatar"
+                          sizes="44px"
                           className="w-10 h-10 rounded-full object-cover border border-zinc-700 shrink-0 bg-zinc-900"
                         />
                         <div className="min-w-0">
@@ -1812,10 +2220,375 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         );
       })()}
 
+      {activeSubModal === 'notification-settings' && !isGuestUser && (() => {
+        const currentNotifSettings = normalizeNotificationSettings(
+          notificationSettings || userProfile?.notificationSettings
+        );
+        const toggleSetting = (key: keyof NotificationSettings) => {
+          playClickSound();
+          const next: NotificationSettings = {
+            ...currentNotifSettings,
+            [key]: !currentNotifSettings[key],
+          };
+          void onUpdateNotificationSettings?.(next);
+        };
+        const rows: Array<{ key: keyof NotificationSettings; label: string; desc: string }> = [
+          {
+            key: 'likes',
+            label: language === 'hi' ? 'लाइक (Likes)' : 'Likes',
+            desc:
+              language === 'hi'
+                ? 'जब कोई आपकी पोस्ट या रील को लाइक करे'
+                : 'When someone likes your post or reel',
+          },
+          {
+            key: 'comments',
+            label: language === 'hi' ? 'कमेंट (Comments)' : 'Comments',
+            desc:
+              language === 'hi'
+                ? 'जब कोई आपकी पोस्ट या रील पर कमेंट करे'
+                : 'When someone comments on your post or reel',
+          },
+          {
+            key: 'replies',
+            label: language === 'hi' ? 'रिप्लाई (Replies)' : 'Replies',
+            desc:
+              language === 'hi'
+                ? 'जब कोई आपके कमेंट का जवाब दे'
+                : 'When someone replies to your comment',
+          },
+          {
+            key: 'follows',
+            label: language === 'hi' ? 'फ़ॉलो (Follows)' : 'Follows',
+            desc:
+              language === 'hi'
+                ? 'जब कोई नया यूज़र आपको फ़ॉलो करे'
+                : 'When someone starts following you',
+          },
+          {
+            key: 'mentions',
+            label: language === 'hi' ? 'मेंशन (@Mentions)' : 'Mentions (@username)',
+            desc:
+              language === 'hi'
+                ? 'जब कोई पोस्ट, कमेंट या जवाब में @username से टैग करे'
+                : 'When someone mentions you with @username',
+          },
+          {
+            key: 'inAppAlerts',
+            label: language === 'hi' ? 'रियल-टाइम अलर्ट बैनर' : 'Real-Time Alert Banner',
+            desc:
+              language === 'hi'
+                ? 'ऐप चलाते समय ऊपर हल्का लाइव अलर्ट दिखाएँ'
+                : 'Show a subtle live toast banner while using the app',
+          },
+        ];
+
+        return (
+          <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 space-y-3 shadow-2xl text-white max-h-[82vh] flex flex-col">
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-800 shrink-0">
+                <div className="flex items-center gap-2">
+                  <Bell size={18} className="text-[#00FF88]" />
+                  <h4 className="text-base font-extrabold text-white">
+                    {language === 'hi' ? 'नोटिफ़िकेशन सेटिंग्स' : 'Notification Settings'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubModal(null)}
+                  className="p-1 text-zinc-400 hover:text-white rounded-full"
+                  aria-label={t.common.close}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto space-y-2 pr-1 no-scrollbar">
+                {/* Master Toggle */}
+                <button
+                  type="button"
+                  onClick={() => toggleSetting('enabled')}
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900 border border-zinc-700 text-left transition-colors hover:bg-zinc-800/80"
+                >
+                  <div className="pr-3">
+                    <span className="text-sm font-bold text-white block">
+                      {language === 'hi' ? 'सभी नोटिफ़िकेशन' : 'All Notifications'}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      {language === 'hi'
+                        ? 'बंद करने पर कोई भी नई नोटिफ़िकेशन नहीं आएगी'
+                        : 'Turn off to pause all incoming notifications'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-10 h-5 rounded-full p-0.5 shrink-0 transition-colors ${
+                      currentNotifSettings.enabled ? 'bg-[#00FF88]' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                        currentNotifSettings.enabled ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                <div className={`space-y-2 pt-1 ${currentNotifSettings.enabled ? '' : 'opacity-45'}`}>
+                  {rows.map((row) => {
+                    const isOn = currentNotifSettings[row.key];
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        disabled={!currentNotifSettings.enabled}
+                        onClick={() => toggleSetting(row.key)}
+                        className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 text-left transition-colors hover:bg-zinc-800/70 disabled:cursor-not-allowed"
+                      >
+                        <div className="pr-3">
+                          <span className="text-xs font-bold text-white block">{row.label}</span>
+                          <span className="text-[11px] text-zinc-400">{row.desc}</span>
+                        </div>
+                        <div
+                          className={`w-10 h-5 rounded-full p-0.5 shrink-0 transition-colors ${
+                            isOn ? 'bg-[#00FF88]' : 'bg-zinc-700'
+                          }`}
+                        >
+                          <div
+                            className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                              isOn ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveSubModal(null)}
+                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl shrink-0"
+              >
+                {t.common.close}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {activeSubModal === 'privacy-controls' && !isGuestUser && (() => {
+        const currentPrivacy = normalizePrivacySettings(
+          privacySettings || userProfile?.privacySettings,
+          isPrivate
+        );
+        const audienceOptions: Array<{ id: VisibilityAudience; label: string }> = [
+          { id: 'everyone', label: language === 'hi' ? 'सभी' : 'Everyone' },
+          { id: 'followers', label: language === 'hi' ? 'फ़ॉलोअर्स' : 'Followers' },
+          { id: 'only_me', label: language === 'hi' ? 'केवल मैं' : 'Only Me' },
+        ];
+        const updateField = (patch: Partial<PrivacySettings>) => {
+          if (privacyUpdating) return;
+          playClickSound();
+          void onUpdatePrivacySettings?.({ ...currentPrivacy, ...patch });
+        };
+        const visibilityRows: Array<{
+          key: 'profileVisibility' | 'postsVisibility' | 'activityVisibility';
+          label: string;
+          desc: string;
+        }> = [
+          {
+            key: 'profileVisibility',
+            label: language === 'hi' ? 'प्रोफ़ाइल कौन देख सकता है' : 'Who can see your profile',
+            desc:
+              language === 'hi'
+                ? 'आपकी बायो, आँकड़े और प्रोफ़ाइल जानकारी'
+                : 'Controls who can open and inspect your profile',
+          },
+          {
+            key: 'postsVisibility',
+            label: language === 'hi' ? 'पोस्ट व रील्स कौन देख सकता है' : 'Who can see posts & reels',
+            desc:
+              language === 'hi'
+                ? 'फ़ीड, खोज और प्रोफ़ाइल पर सामग्री की दृश्यता'
+                : 'Controls visibility in feed, explore, and profile',
+          },
+          {
+            key: 'activityVisibility',
+            label: language === 'hi' ? 'गतिविधि (Activity) कौन देख सकता है' : 'Who can see activity',
+            desc:
+              language === 'hi'
+                ? 'ऑनलाइन स्थिति, अंतिम सक्रिय समय और गतिविधि'
+                : 'Controls who can see your online & activity status',
+          },
+        ];
+
+        return (
+          <div className="fixed inset-0 z-60 bg-black/90 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="w-full max-w-sm bg-[#16181C] border border-zinc-800 rounded-2xl p-5 space-y-3 shadow-2xl text-white max-h-[84vh] flex flex-col">
+              <div className="flex items-center justify-between pb-3 border-b border-zinc-800 shrink-0">
+                <div className="flex items-center gap-2">
+                  <Shield size={18} className="text-[#00FF88]" />
+                  <h4 className="text-base font-extrabold text-white">
+                    {language === 'hi' ? 'गोपनीयता नियंत्रण' : 'Privacy Controls'}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSubModal(null)}
+                  className="p-1 text-zinc-400 hover:text-white rounded-full"
+                  aria-label={t.common.close}
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className={`flex-1 overflow-y-auto space-y-2.5 pr-1 no-scrollbar ${privacyUpdating ? 'opacity-65 pointer-events-none' : ''}`}>
+                {visibilityRows.map((row) => (
+                  <div
+                    key={row.key}
+                    className="p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 space-y-2"
+                  >
+                    <div>
+                      <span className="text-xs font-bold text-white block">{row.label}</span>
+                      <span className="text-[11px] text-zinc-400">{row.desc}</span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {audienceOptions.map((opt) => {
+                        const selected = currentPrivacy[row.key] === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => updateField({ [row.key]: opt.id })}
+                            className={`py-1.5 px-2 rounded-lg text-[10px] font-bold border transition-colors ${
+                              selected
+                                ? 'bg-[#00FF88] text-black border-[#00FF88]'
+                                : 'bg-black/50 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
+
+                {/* Follow Request Approval */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField({ requireFollowApproval: !currentPrivacy.requireFollowApproval })
+                  }
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 text-left hover:bg-zinc-800/70 transition-colors"
+                >
+                  <div className="pr-3">
+                    <span className="text-xs font-bold text-white block">
+                      {language === 'hi' ? 'फ़ॉलो रिक्वेस्ट स्वीकृति' : 'Follow Request Approval'}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      {language === 'hi'
+                        ? 'चालू करने पर अकाउंट प्राइवेट हो जाता है'
+                        : 'Require your approval before someone can follow'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-10 h-5 rounded-full p-0.5 shrink-0 transition-colors ${
+                      currentPrivacy.requireFollowApproval ? 'bg-[#00FF88]' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                        currentPrivacy.requireFollowApproval ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                {/* Online Status */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField({ showOnlineStatus: !currentPrivacy.showOnlineStatus })
+                  }
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 text-left hover:bg-zinc-800/70 transition-colors"
+                >
+                  <div className="pr-3">
+                    <span className="text-xs font-bold text-white block">
+                      {language === 'hi' ? 'ऑनलाइन स्थिति दिखाएँ' : 'Show Online Status'}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      {language === 'hi'
+                        ? 'बंद करने पर आप ऑनलाइन नहीं दिखेंगे'
+                        : 'Hide green active indicator from others'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-10 h-5 rounded-full p-0.5 shrink-0 transition-colors ${
+                      currentPrivacy.showOnlineStatus ? 'bg-[#00FF88]' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                        currentPrivacy.showOnlineStatus ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </div>
+                </button>
+
+                {/* Last Seen */}
+                <button
+                  type="button"
+                  onClick={() =>
+                    updateField({ showLastSeen: !currentPrivacy.showLastSeen })
+                  }
+                  className="w-full flex items-center justify-between p-3 rounded-xl bg-zinc-900/70 border border-zinc-800 text-left hover:bg-zinc-800/70 transition-colors"
+                >
+                  <div className="pr-3">
+                    <span className="text-xs font-bold text-white block">
+                      {language === 'hi' ? 'अंतिम बार देखा गया (Last Seen)' : 'Show Last Seen'}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      {language === 'hi'
+                        ? 'बंद करने पर आपका पिछला सक्रिय समय नहीं सेव होगा'
+                        : 'Hide when you were last active on Infinity'}
+                    </span>
+                  </div>
+                  <div
+                    className={`w-10 h-5 rounded-full p-0.5 shrink-0 transition-colors ${
+                      currentPrivacy.showLastSeen ? 'bg-[#00FF88]' : 'bg-zinc-700'
+                    }`}
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full bg-black transition-transform ${
+                        currentPrivacy.showLastSeen ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </div>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setActiveSubModal(null)}
+                className="w-full py-2.5 bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold rounded-xl shrink-0"
+              >
+                {t.common.close}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {activeSubModal &&
         activeSubModal !== 'badges-rewards' &&
+        activeSubModal !== 'notification-settings' &&
+        activeSubModal !== 'privacy-controls' &&
         activeSubModal !== 'account-closure' &&
         activeSubModal !== 'blocked-users' &&
+        activeSubModal !== 'muted-users' &&
+        activeSubModal !== 'restricted-users' &&
         activeSubModal !== 'follow-requests' && (
         <div className="fixed inset-0 z-60 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#1A1A1A] border border-zinc-800 rounded-2xl p-5 space-y-3 shadow-2xl">

@@ -417,15 +417,9 @@ export async function validateReferralCodeInput(
     return { status: 'invalid', reason: 'not_found' };
   }
 
-  const excludePhoneKey = context?.excludePhoneE164
-    ? normalizePhoneKey(context.excludePhoneE164)
-    : '';
-  const referrerPhoneKey = referrerData.phone ? normalizePhoneKey(referrerData.phone) : '';
-
   if (
     (context?.excludeUid && resolvedUid === context.excludeUid) ||
-    (context?.excludeCode && resolvedCode === context.excludeCode) ||
-    (excludePhoneKey && referrerPhoneKey && excludePhoneKey === referrerPhoneKey)
+    (context?.excludeCode && resolvedCode === context.excludeCode)
   ) {
     return { status: 'invalid', reason: 'self_referral' };
   }
@@ -520,11 +514,6 @@ export async function processPhoneRegistrationReferralTransaction(params: {
 
       const referrerData = referrerUserSnap.data() as Partial<UserProfile>;
       if (referrerUid === newUid || referrerData.isGuest) {
-        return { applied: false, errorReason: 'self_referral' as const };
-      }
-
-      const referrerPhoneKey = normalizePhoneKey(referrerData.phone || '');
-      if (referrerPhoneKey && referrerPhoneKey === newPhoneKey) {
         return { applied: false, errorReason: 'self_referral' as const };
       }
 

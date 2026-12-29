@@ -111,3 +111,30 @@
 .animate-slideUp {
   animation: slideUp 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
+
+/* Smooth GPU-friendly scrolling & offscreen paint skipping (zero visual change) */
+.scroll-smooth-gpu {
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+}
+
+.feed-grid-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 180px;
+}
+
+/* On low-end phones or reduced-motion devices, replace costly per-tile backdrop blurs
+   with fast opaque-alpha backgrounds while keeping full glass effects on capable devices. */
+.perf-low-end .tile-blur {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-page-slide-left,
+  .animate-page-slide-right,
+  .animate-fadeIn,
+  .animate-slideUp {
+    animation-duration: 1ms !important;
+  }
+}

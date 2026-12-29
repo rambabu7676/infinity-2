@@ -30,12 +30,23 @@ import {
   Lock,
   Loader2,
   CornerDownRight,
+  Archive,
 } from 'lucide-react';
 import { QueryDocumentSnapshot, DocumentData } from 'firebase/firestore';
-import { ReelItem, ReelComment, ReelCommentReply } from '../types';
+import { ReelItem, ReelComment, ReelCommentReply, UserProfile } from '../types';
 import { playClickSound, playLikePop } from '../utils/audio';
 import { ShareSheetModal } from './ShareSheetModal';
+import { AdaptiveVideo } from './AdaptiveVideo';
+import { SmartImage } from './SmartImage';
+import {
+  cancelVideoPreload,
+  preloadImageUrl,
+  preloadNextVideoUrl,
+  scheduleIdleTask,
+  usePageVisible,
+} from '../utils/performance';
 import { sanitizeComment, VOICE_SUGGESTIONS } from '../utils/moderation';
+import { shouldHideCommentForSafety } from '../utils/safety';
 import { recordVerifiedReelView } from '../utils/monetization';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
@@ -50,6 +61,8 @@ import {
   saveCommentReplyToFirebase,
   toggleReplyLikeInFirebase,
   deleteCommentReplyFromFirebase,
+  createUserNotificationInFirebase,
+  notifyMentionedUsersInFirebase,
 } from '../firebase/services';
 
 interface ReelViewerModalProps {
@@ -67,6 +80,15 @@ interface ReelViewerModalProps {
   onSelectReel: (reel: ReelItem) => void;
   onAddToStory?: (reel: ReelItem) => void;
   onReportReel?: (reelId: string, reason: string) => void;
+  onReportComment?: (params: {
+    reelId: string;
+    commentId: string;
+    replyId?: string;
+    targetUid?: string;
+    targetUsername: string;
+    text: string;
+    reason: string;
+  }) => Promise<{ duplicate?: boolean; rateLimited?: boolean; waitSeconds?: number; error?: boolean } | void>;
   onDislikeReel?: (reelId: string) => void;
   isGuest?: boolean;
   onOpenAuth?: () => void;
@@ -75,11 +97,18 @@ interface ReelViewerModalProps {
   currentUserAvatar?: string;
   blockedUsernames?: string[];
   blockedByUsernames?: string[];
+  mutedUsernames?: string[];
+  restrictedUsernames?: string[];
   privateUsernames?: string[];
   followingList?: string[];
   sentFollowRequestUsernames?: string[];
   onBlockUser?: (target: { username: string; avatarUrl?: string }) => Promise<void> | void;
+  onMuteUser?: (target: { username: string; uid?: string; avatarUrl?: string }) => Promise<void> | void;
+  onUnmuteUser?: (username: string) => Promise<void> | void;
+  onRestrictUser?: (target: { username: string; uid?: string; avatarUrl?: string }) => Promise<void> | void;
+  onUnrestrictUser?: (username: string) => Promise<void> | void;
   onEditReelCaption?: (reelId: string, newCaption: string) => Promise<{ success: boolean; error?: string }>;
+  onArchiveReel?: (reelId: string) => Promise<{ success: boolean; error?: string }>;
   onDeleteReel?: (reelId: string) => Promise<{ success: boolean; error?: string }>;
   currentUserDiamonds?: number;
   onSendDiamondsToCreator?: (
@@ -88,6 +117,11 @@ interface ReelViewerModalProps {
   ) => Promise<{ success: boolean; error?: string; nextDiamonds?: number }>;
   lastGiftSpinAt?: number | null;
   serverTimeOffsetMs?: number;
+  initialOpenComments?: boolean;
+  currentUserProfile?: UserProfile;
+  onTrackWatch?: (reel: ReelItem, watchSeconds: number, durationSeconds?: number) => void;
+  onShareReel?: (reel: ReelItem, channel: string) => void;
+  onNotInterested?: (reel: ReelItem) => void;
 }
 
 export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
@@ -105,6 +139,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   onSelectReel,
   onAddToStory,
   onReportReel,
+  onReportComment,
   onDislikeReel,
   isGuest = false,
   onOpenAuth,
@@ -113,16 +148,28 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   currentUserAvatar = '',
   blockedUsernames = [],
   blockedByUsernames = [],
+  mutedUsernames = [],
+  restrictedUsernames = [],
   privateUsernames = [],
   followingList = [],
   sentFollowRequestUsernames = [],
   onBlockUser,
+  onMuteUser,
+  onUnmuteUser,
+  onRestrictUser,
+  onUnrestrictUser,
   onEditReelCaption,
+  onArchiveReel,
   onDeleteReel,
   currentUserDiamonds = 0,
   onSendDiamondsToCreator,
   lastGiftSpinAt = null,
   serverTimeOffsetMs = 0,
+  initialOpenComments = false,
+  currentUserProfile,
+  onTrackWatch,
+  onShareReel,
+  onNotInterested,
 }) => {
   const { t } = useLanguage();
   // Video playback states
@@ -131,19 +178,39 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   const [showHeartBurst, setShowHeartBurst] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const clickTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const wasPlayingBeforeHiddenRef = useRef<boolean>(false);
+  const isPageVisible = usePageVisible();
 
   // Modals & Drawers
-  const [showCommentsDrawer, setShowCommentsDrawer] = useState(false);
+  const [showCommentsDrawer, setShowCommentsDrawer] = useState(Boolean(initialOpenComments));
   const [showShareModal, setShowShareModal] = useState(false);
   const [showMoreMenu, setShowMoreMenu] = useState(false);
 
+  useEffect(() => {
+    if (initialOpenComments && currentReel?.id) {
+      setShowCommentsDrawer(true);
+    }
+  }, [initialOpenComments, currentReel?.id]);
+
   // 🚨 Report & Safety System
   const [showReportModal, setShowReportModal] = useState(false);
+  const [reportTarget, setReportTarget] = useState<
+    | { type: 'reel' }
+    | {
+        type: 'comment' | 'reply';
+        commentId: string;
+        replyId?: string;
+        targetUid?: string;
+        targetUsername: string;
+        text: string;
+      }
+  >({ type: 'reel' });
   const [selectedReportReasonIdx, setSelectedReportReasonIdx] = useState(0);
   const selectedReportReason =
     t.reelViewer.reportModal.reasons[selectedReportReasonIdx] ||
     t.reelViewer.reportModal.reasons[0];
   const [reportSubmitted, setReportSubmitted] = useState(false);
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
   const [guestAlert, setGuestAlert] = useState<string | null>(null);
   const [showBlockConfirm, setShowBlockConfirm] = useState(false);
   const [isBlockingUser, setIsBlockingUser] = useState(false);
@@ -182,6 +249,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   const [loadingReplies, setLoadingReplies] = useState<Record<string, boolean>>({});
   const [activeCommentMenuKey, setActiveCommentMenuKey] = useState<string | null>(null);
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSubmittingCommentRef = useRef(false);
+  const commentLikeInFlightRef = useRef<Set<string>>(new Set());
+  const replyLikeInFlightRef = useRef<Set<string>>(new Set());
+  const replyDeleteInFlightRef = useRef<Set<string>>(new Set());
 
   // 🎙️ Voice-to-Text States
   const [isVoiceTyping, setIsVoiceTyping] = useState(false);
@@ -236,14 +307,82 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     }
   }, [currentReel?.id]);
 
-  // Anti-Bot 3-Second Watch Time Tracking for Monetization
+  // Pause reel playback when the tab moves to the background to save CPU, battery, and data
   useEffect(() => {
-    if (!currentReel?.id) return;
+    const vid = videoRef.current;
+    if (!vid) return;
+    if (!isPageVisible) {
+      wasPlayingBeforeHiddenRef.current = !vid.paused && !vid.ended;
+      if (!vid.paused) {
+        vid.pause();
+      }
+      cancelVideoPreload();
+    } else if (wasPlayingBeforeHiddenRef.current && currentReel) {
+      wasPlayingBeforeHiddenRef.current = false;
+      vid.play().catch(() => {});
+    }
+  }, [isPageVisible, currentReel?.id]);
+
+  // Smart idle-time preloading for the next reel (and prev poster) for instant smooth swipes
+  useEffect(() => {
+    if (!currentReel || !isPageVisible || reels.length <= 1 || currentIndex < 0) {
+      return;
+    }
+    const nextIdx = (currentIndex + 1) % reels.length;
+    const prevIdx = currentIndex > 0 ? currentIndex - 1 : reels.length - 1;
+    const nextReel = reels[nextIdx];
+    const prevReel = reels[prevIdx];
+
+    const cancelIdle = scheduleIdleTask(() => {
+      if (nextReel) {
+        preloadImageUrl(nextReel.posterUrl || nextReel.videoUrl, 'full');
+        const nextIsImage = Boolean(
+          nextReel.cloudinary?.resourceType === 'image' ||
+            /\.(jpg|jpeg|png|webp|gif)(\?|$)/i.test(nextReel.videoUrl || '')
+        );
+        if (nextReel.videoUrl && !nextIsImage) {
+          preloadNextVideoUrl(nextReel.videoUrl);
+        }
+      }
+      if (prevReel && prevReel.id !== nextReel?.id) {
+        preloadImageUrl(prevReel.posterUrl || prevReel.videoUrl, 'full');
+      }
+    }, 500);
+
+    return () => {
+      cancelIdle();
+    };
+  }, [currentReel?.id, currentIndex, reels, isPageVisible]);
+
+  // Release shared video preload slot when closing ReelViewerModal
+  useEffect(() => {
+    return () => {
+      cancelVideoPreload();
+    };
+  }, []);
+
+  const onTrackWatchRef = useRef(onTrackWatch);
+  onTrackWatchRef.current = onTrackWatch;
+  const currentReelObjRef = useRef(currentReel);
+  currentReelObjRef.current = currentReel;
+
+  // Anti-Bot 3-Second Watch Time Tracking for Monetization + Smart Recommendation Signal
+  useEffect(() => {
+    const reelSnapshot = currentReelObjRef.current;
+    if (!reelSnapshot?.id) return;
     const watchStartTime = Date.now();
 
     return () => {
       const elapsedSeconds = (Date.now() - watchStartTime) / 1000;
-      recordVerifiedReelView(currentReel.id, elapsedSeconds, true);
+      recordVerifiedReelView(reelSnapshot.id, elapsedSeconds, true);
+      const vid = videoRef.current;
+      const durationSec =
+        vid && Number.isFinite(vid.duration) && vid.duration > 0
+          ? vid.duration
+          : reelSnapshot.cloudinary?.duration || 0;
+      if (elapsedSeconds >= 0.4) {
+        onTrackWatchRef.current?.(reelSnapshot, elapsedSeconds, durationSec);
+      }
     };
   }, [currentReel?.id]);
 
@@ -540,6 +679,8 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
   };
 
   const allBlockedSet = new Set<string>([...blockedUsernames, ...blockedByUsernames]);
+  const mutedByMeSet = new Set<string>(mutedUsernames);
+  const restrictedByMeSet = new Set<string>(restrictedUsernames);
   const effectiveViewerUid =
     !isGuest && currentUserUid && currentUserUid !== 'guest_user' ? currentUserUid : undefined;
 
@@ -683,6 +824,11 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       const nextReplies = [...existingReplies, newReply];
       const nextRepliesCount = Math.max((parent.repliesCount || 0) + 1, nextReplies.length);
 
+      if (isSubmittingCommentRef.current) return;
+      isSubmittingCommentRef.current = true;
+      const previousReplies = existingReplies;
+      const previousRepliesCount = parent.repliesCount || 0;
+
       setRepliesByCommentId((prev) => ({
         ...prev,
         [parent.id]: nextReplies,
@@ -694,13 +840,106 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       onCommentRepliesCountChange?.(currentReel.id, parent.id, nextRepliesCount);
 
       if (effectiveViewerUid) {
-        void saveCommentReplyToFirebase(
+        saveCommentReplyToFirebase(
           currentReel,
           parent,
           newReply,
           effectiveViewerUid,
           nextRepliesCount
-        );
+        )
+          .then((res) => {
+            if (res && typeof res.repliesCount === 'number') {
+              setPaginatedComments((prev) =>
+                prev.map((c) =>
+                  c.id === parent.id ? { ...c, repliesCount: res.repliesCount } : c
+                )
+              );
+              onCommentRepliesCountChange?.(currentReel.id, parent.id, res.repliesCount);
+            }
+          })
+          .catch(() => {
+            setRepliesByCommentId((prev) => ({
+              ...prev,
+              [parent.id]: previousReplies,
+            }));
+            setPaginatedComments((prev) =>
+              prev.map((c) =>
+                c.id === parent.id ? { ...c, repliesCount: previousRepliesCount } : c
+              )
+            );
+            onCommentRepliesCountChange?.(currentReel.id, parent.id, previousRepliesCount);
+            setModerationNotice('रिप्लाई सेव नहीं हो सका');
+            setTimeout(() => setModerationNotice(null), 2500);
+          })
+          .finally(() => {
+            isSubmittingCommentRef.current = false;
+          });
+
+        const actorForNotif: UserProfile = currentUserProfile || {
+          uid: effectiveViewerUid,
+          name: replyAuthor,
+          username: replyAuthor,
+          postsCount: 0,
+          followers: 0,
+          following: 0,
+          isBlueTick: false,
+          isPremium: false,
+          referralCode: '',
+          successfulReferrals: 0,
+          dailyFollows: 0,
+          avatarUrl: newReply.avatar,
+          bio: '',
+          isPrivate: false,
+          isGuest: false,
+        };
+
+        const notifiedTargets: string[] = [];
+        const replyTargetUsername = replyingTo.replyToUsername || parent.user;
+
+        if (parent.user && parent.user !== replyAuthor) {
+          notifiedTargets.push(parent.user);
+          void createUserNotificationInFirebase({
+            type: 'reply',
+            actor: actorForNotif,
+            targetUsername: parent.user,
+            reel: currentReel,
+            commentId: parent.id,
+            replyId: newReply.id,
+            commentText: cleanedText,
+            targetType: 'reply',
+          });
+        }
+
+        if (
+          replyTargetUsername &&
+          replyTargetUsername !== replyAuthor &&
+          replyTargetUsername !== parent.user
+        ) {
+          notifiedTargets.push(replyTargetUsername);
+          void createUserNotificationInFirebase({
+            type: 'reply',
+            actor: actorForNotif,
+            targetUsername: replyTargetUsername,
+            reel: currentReel,
+            commentId: parent.id,
+            replyId: newReply.id,
+            commentText: cleanedText,
+            targetType: 'reply',
+          });
+        }
+
+        void notifyMentionedUsersInFirebase({
+          text: cleanedText,
+          actor: actorForNotif,
+          reel: currentReel,
+          commentId: parent.id,
+          replyId: newReply.id,
+          mentionSource: 'reply',
+          sourceId: newReply.id,
+          excludeUsernames: notifiedTargets,
+        });
+      } else {
+        isSubmittingCommentRef.current = false;
       }
 
       setReplyingTo(null);
@@ -711,7 +950,15 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       return;
     }
 
-    onAddComment(currentReel.id, cleanedText);
+    if (isSubmittingCommentRef.current) return;
+    isSubmittingCommentRef.current = true;
+    try {
+      onAddComment(currentReel.id, cleanedText);
+    } finally {
+      setTimeout(() => {
+        isSubmittingCommentRef.current = false;
+      }, 300);
+    }
     setCommentInput('');
     setInterimText('');
     stopVoiceTyping();
@@ -754,11 +1001,42 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     return false;
   };
 
+  const canReportAuthorItem = (itemUid?: string, itemUser?: string): boolean => {
+    if (isGuest) return false;
+    if (itemUid && currentUserUid) return itemUid !== currentUserUid;
+    if (currentUsername && itemUser) return itemUser !== currentUsername;
+    return true;
+  };
+
+  const handleOpenCommentReport = (params: {
+    type: 'comment' | 'reply';
+    commentId: string;
+    replyId?: string;
+    targetUid?: string;
+    targetUsername: string;
+    text: string;
+  }) => {
+    if (isGuest) {
+      showGuestCommentNotice(t.reelViewer.guestCommentAlert);
+      return;
+    }
+    playClickSound();
+    setActiveCommentMenuKey(null);
+    setSelectedReportReasonIdx(0);
+    setReportSubmitted(false);
+    setReportTarget(params);
+    setShowReportModal(true);
+  };
+
   const handleToggleCommentLike = (comment: ReelComment) => {
     if (isGuest) {
       showGuestCommentNotice(t.reelViewer.guestCommentLikeAlert);
       return;
     }
+    const lockKey = `${currentReel.id}:${comment.id}`;
+    if (commentLikeInFlightRef.current.has(lockKey)) return;
+    commentLikeInFlightRef.current.add(lockKey);
+
     const nextIsLiked = !comment.isLiked;
     const nextLikes = Math.max(0, (comment.likes || 0) + (nextIsLiked ? 1 : -1));
     if (nextIsLiked) {
@@ -772,6 +1050,9 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       )
     );
     onToggleCommentLike?.(currentReel.id, comment);
+    setTimeout(() => {
+      commentLikeInFlightRef.current.delete(lockKey);
+    }, 350);
   };
 
   const handleStartReply = (parentComment: ReelComment, targetUsername?: string) => {
@@ -833,8 +1114,14 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       showGuestCommentNotice(t.reelViewer.guestCommentLikeAlert);
       return;
     }
-    const nextIsLiked = !reply.isLiked;
-    const nextLikes = Math.max(0, (reply.likes || 0) + (nextIsLiked ? 1 : -1));
+    const lockKey = `${currentReel.id}:${parentComment.id}:${reply.id}`;
+    if (replyLikeInFlightRef.current.has(lockKey)) return;
+    replyLikeInFlightRef.current.add(lockKey);
+
+    const prevIsLiked = Boolean(reply.isLiked);
+    const prevLikes = Math.max(0, reply.likes || 0);
+    const nextIsLiked = !prevIsLiked;
+    const nextLikes = Math.max(0, prevLikes + (nextIsLiked ? 1 : -1));
     if (nextIsLiked) {
       playLikePop();
     } else {
@@ -849,14 +1136,36 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     }));
 
     if (effectiveViewerUid) {
-      void toggleReplyLikeInFirebase(
+      toggleReplyLikeInFirebase(
         currentReel.id,
         parentComment.id,
         reply,
         effectiveViewerUid,
         nextIsLiked,
         nextLikes
-      );
+      )
+        .then((res) => {
+          if (!res) return;
+          setRepliesByCommentId((prev) => ({
+            ...prev,
+            [parentComment.id]: (prev[parentComment.id] || []).map((r) =>
+              r.id === reply.id ? { ...r, isLiked: res.isLiked, likes: res.likes } : r
+            ),
+          }));
+        })
+        .catch(() => {
+          setRepliesByCommentId((prev) => ({
+            ...prev,
+            [parentComment.id]: (prev[parentComment.id] || []).map((r) =>
+              r.id === reply.id ? { ...r, isLiked: prevIsLiked, likes: prevLikes } : r
+            ),
+          }));
+        })
+        .finally(() => {
+          replyLikeInFlightRef.current.delete(lockKey);
+        });
+    } else {
+      replyLikeInFlightRef.current.delete(lockKey);
     }
   };
 
@@ -866,15 +1175,19 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
       return;
     }
     if (!canDeleteAuthorItem(reply.uid, reply.user)) return;
+    const lockKey = `${currentReel.id}:${parentComment.id}:${reply.id}`;
+    if (replyDeleteInFlightRef.current.has(lockKey)) return;
+    replyDeleteInFlightRef.current.add(lockKey);
+
     playClickSound();
     setActiveCommentMenuKey(null);
 
-    const remainingReplies = (repliesByCommentId[parentComment.id] || []).filter(
-      (r) => r.id !== reply.id
-    );
+    const previousReplies = repliesByCommentId[parentComment.id] || [];
+    const previousRepliesCount = parentComment.repliesCount || 0;
+    const remainingReplies = previousReplies.filter((r) => r.id !== reply.id);
     const nextRepliesCount = Math.max(
       0,
-      Math.min(Math.max(0, (parentComment.repliesCount || 1) - 1), remainingReplies.length)
+      Math.min(Math.max(0, previousRepliesCount - 1), remainingReplies.length)
     );
 
     setRepliesByCommentId((prev) => ({
@@ -890,12 +1203,39 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     setModerationNotice(t.reelViewer.commentDeletedNotice);
     setTimeout(() => setModerationNotice(null), 2200);
 
-    void deleteCommentReplyFromFirebase(
+    deleteCommentReplyFromFirebase(
       currentReel.id,
       parentComment.id,
       reply.id,
       nextRepliesCount
-    );
+    )
+      .then((res) => {
+        if (res && typeof res.repliesCount === 'number') {
+          setPaginatedComments((prev) =>
+            prev.map((c) =>
+              c.id === parentComment.id ? { ...c, repliesCount: res.repliesCount } : c
+            )
+          );
+          onCommentRepliesCountChange?.(currentReel.id, parentComment.id, res.repliesCount);
+        }
+      })
+      .catch(() => {
+        setRepliesByCommentId((prev) => ({
+          ...prev,
+          [parentComment.id]: previousReplies,
+        }));
+        setPaginatedComments((prev) =>
+          prev.map((c) =>
+            c.id === parentComment.id ? { ...c, repliesCount: previousRepliesCount } : c
+          )
+        );
+        onCommentRepliesCountChange?.(currentReel.id, parentComment.id, previousRepliesCount);
+        setModerationNotice('रिप्लाई मिटाया नहीं जा सका');
+        setTimeout(() => setModerationNotice(null), 2500);
+      })
+      .finally(() => {
+        replyDeleteInFlightRef.current.delete(lockKey);
+      });
   };
 
   const cancelLongPress = () => {
@@ -930,7 +1270,15 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
     });
 
     const LIKE_BOOST_MS = 15 * 60 * 1000; // Each like adds 15 min boost (capped at 500 likes)
-    const list = Array.from(mergedMap.values()).filter((c) => !allBlockedSet.has(c.user));
+    const list = Array.from(mergedMap.values()).filter(
+      (c) =>
+        !shouldHideCommentForSafety({
+          commentAuthor: c.user,
+          currentUsername,
+          blockedAllSet: allBlockedSet,
+          restrictedByMeSet,
+        })
+    );
 
     return list
       .map((c, idx) => ({
@@ -962,13 +1310,16 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
         >
           {currentReel.videoUrl ? (
             isImageMedia ? (
-              <img
+              <SmartImage
                 src={currentReel.videoUrl}
                 alt={currentReel.title}
+                preset="full"
+                sizes="(max-width: 480px) 100vw, 430px"
+                priority
                 className="w-full h-full object-cover"
               />
             ) : (
-              <video
+              <AdaptiveVideo
                 ref={videoRef}
                 src={currentReel.videoUrl}
                 poster={currentReel.posterUrl || undefined}
@@ -1280,9 +1631,11 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
             title={currentReel.soundTitle || t.reelViewer.originalAudio}
           >
             <div className="w-full h-full rounded-full animate-spin [animation-duration:5s] flex items-center justify-center bg-gradient-to-tr from-zinc-900 to-zinc-800">
-              <img
+              <SmartImage
                 src={currentReel.userAvatar}
                 alt="Audio cover"
+                preset="avatar"
+                sizes="32px"
                 className="w-4 h-4 rounded-full object-cover"
               />
             </div>
@@ -1332,9 +1685,11 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
           {/* Creator Profile Row */}
           <div className="flex items-center gap-2.5 mb-2 pointer-events-auto">
             <div className="relative w-9 h-9 rounded-full ring-2 ring-[#00FF88] overflow-hidden shrink-0">
-              <img
+              <SmartImage
                 src={currentReel.userAvatar}
                 alt={currentReel.user}
+                preset="avatar"
+                sizes="40px"
                 className="w-full h-full object-cover"
               />
             </div>
@@ -1437,6 +1792,8 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                   <>
                     {visibleComments.map((c) => {
                       const canDeleteThisComment = canDeleteAuthorItem(c.uid, c.user);
+                      const canReportThisComment = canReportAuthorItem(c.uid, c.user);
+                      const showCommentMenuBtn = canDeleteThisComment || canReportThisComment;
                       const commentMenuKey = `comment:${c.id}`;
                       const isCommentMenuOpen = activeCommentMenuKey === commentMenuKey;
                       const loadedReplies = repliesByCommentId[c.id];
@@ -1450,20 +1807,22 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                       return (
                         <div key={c.id} className="space-y-2">
                           <div
-                            onTouchStart={() => startLongPress(commentMenuKey, canDeleteThisComment)}
+                            onTouchStart={() => startLongPress(commentMenuKey, showCommentMenuBtn)}
                             onTouchMove={cancelLongPress}
                             onTouchEnd={cancelLongPress}
-                            onMouseDown={() => startLongPress(commentMenuKey, canDeleteThisComment)}
+                            onMouseDown={() => startLongPress(commentMenuKey, showCommentMenuBtn)}
                             onMouseUp={cancelLongPress}
                             onMouseLeave={cancelLongPress}
                             className="flex items-start gap-2.5 text-xs group rounded-xl p-1 -mx-1 transition-colors hover:bg-zinc-900/50"
                           >
-                            <img
+                            <SmartImage
                               src={
                                 c.avatar ||
                                 `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(c.user)}`
                               }
                               alt={c.user}
+                              preset="avatar"
+                              sizes="32px"
                               className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5 ring-1 ring-zinc-700"
                             />
                             <div className="flex-1 min-w-0">
@@ -1517,6 +1876,26 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                                     <span>{t.reelViewer.deleteCommentBtn}</span>
                                   </button>
                                 )}
+
+                                {canReportThisComment && isCommentMenuOpen && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleOpenCommentReport({
+                                        type: 'comment',
+                                        commentId: c.id,
+                                        targetUid: c.uid,
+                                        targetUsername: c.user,
+                                        text: c.text,
+                                      });
+                                    }}
+                                    className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-[11px] font-semibold flex items-center gap-1 animate-fadeIn"
+                                  >
+                                    <Flag size={11} />
+                                    <span>{t.reelViewer.reportCommentBtn}</span>
+                                  </button>
+                                )}
                               </div>
                             </div>
 
@@ -1544,7 +1923,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                                 </span>
                               </button>
 
-                              {canDeleteThisComment && (
+                              {showCommentMenuBtn && (
                                 <button
                                   type="button"
                                   onClick={(e) => {
@@ -1576,26 +1955,30 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                                   .filter((r) => !allBlockedSet.has(r.user))
                                   .map((r) => {
                                     const canDeleteThisReply = canDeleteAuthorItem(r.uid, r.user);
+                                    const canReportThisReply = canReportAuthorItem(r.uid, r.user);
+                                    const showReplyMenuBtn = canDeleteThisReply || canReportThisReply;
                                     const replyMenuKey = `reply:${r.id}`;
                                     const isReplyMenuOpen = activeCommentMenuKey === replyMenuKey;
 
                                     return (
                                       <div
                                         key={r.id}
-                                        onTouchStart={() => startLongPress(replyMenuKey, canDeleteThisReply)}
+                                        onTouchStart={() => startLongPress(replyMenuKey, showReplyMenuBtn)}
                                         onTouchMove={cancelLongPress}
                                         onTouchEnd={cancelLongPress}
-                                        onMouseDown={() => startLongPress(replyMenuKey, canDeleteThisReply)}
+                                        onMouseDown={() => startLongPress(replyMenuKey, showReplyMenuBtn)}
                                         onMouseUp={cancelLongPress}
                                         onMouseLeave={cancelLongPress}
                                         className="flex items-start gap-2 text-xs rounded-lg p-1 -mx-1 hover:bg-zinc-900/40"
                                       >
-                                        <img
+                                        <SmartImage
                                           src={
                                             r.avatar ||
                                             `https://api.dicebear.com/7.x/avataaars/svg?seed=${encodeURIComponent(r.user)}`
                                           }
                                           alt={r.user}
+                                          preset="avatar"
+                                          sizes="28px"
                                           className="w-6 h-6 rounded-full object-cover shrink-0 mt-0.5 ring-1 ring-zinc-700"
                                         />
                                         <div className="flex-1 min-w-0">
@@ -1640,6 +2023,27 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                                                 <span>{t.reelViewer.deleteCommentBtn}</span>
                                               </button>
                                             )}
+
+                                            {canReportThisReply && isReplyMenuOpen && (
+                                              <button
+                                                type="button"
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleOpenCommentReport({
+                                                    type: 'reply',
+                                                    commentId: c.id,
+                                                    replyId: r.id,
+                                                    targetUid: r.uid,
+                                                    targetUsername: r.user,
+                                                    text: r.text,
+                                                  });
+                                                }}
+                                                className="px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-500/40 text-amber-300 hover:bg-amber-500/25 text-[10px] font-semibold flex items-center gap-1 animate-fadeIn"
+                                              >
+                                                <Flag size={10} />
+                                                <span>{t.reelViewer.reportCommentBtn}</span>
+                                              </button>
+                                            )}
                                           </div>
                                         </div>
 
@@ -1666,7 +2070,7 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                                             </span>
                                           </button>
 
-                                          {canDeleteThisReply && (
+                                          {showReplyMenuBtn && (
                                             <button
                                               type="button"
                                               onClick={(e) => {
@@ -1891,6 +2295,21 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                     <span>{t.reelViewer.moreMenu.editCaption}</span>
                   </button>
 
+                  {onArchiveReel && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        playClickSound();
+                        setShowMoreMenu(false);
+                        await onArchiveReel(currentReel.id);
+                      }}
+                      className="w-full py-2.5 px-3 text-left text-sm text-[#00E5FF] hover:bg-cyan-500/10 rounded-xl flex items-center gap-3 font-medium"
+                    >
+                      <Archive size={18} className="text-[#00E5FF]" />
+                      <span>{t.reelViewer.moreMenu.editCaption === 'कैप्शन एडिट करें' ? 'आर्काइव करें' : 'Archive'}</span>
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1956,6 +2375,64 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                 </button>
               )}
 
+              {/* Mute / Unmute Creator */}
+              {!isOwnReel && currentReel?.user && (
+                <button
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    if (isGuest) {
+                      setGuestAlert(t.reelViewer.guestMoreActionAlert);
+                      setTimeout(() => setGuestAlert(null), 3500);
+                      return;
+                    }
+                    playClickSound();
+                    const isMutedCreator = mutedByMeSet.has(currentReel.user);
+                    if (isMutedCreator) {
+                      void onUnmuteUser?.(currentReel.user);
+                    } else {
+                      void onMuteUser?.({
+                        username: currentReel.user,
+                        uid: currentReel.uid,
+                        avatarUrl: currentReel.userAvatar,
+                      });
+                    }
+                  }}
+                  className="w-full py-2.5 px-3 text-left text-sm text-zinc-200 hover:bg-zinc-800 rounded-xl flex items-center gap-3"
+                >
+                  <VolumeX size={18} className={mutedByMeSet.has(currentReel.user) ? 'text-[#00FF88]' : 'text-zinc-400'} />
+                  <span>{mutedByMeSet.has(currentReel.user) ? 'अनम्यूट करें' : 'क्रिएटर को म्यूट करें'}</span>
+                </button>
+              )}
+
+              {/* Restrict / Unrestrict Creator */}
+              {!isOwnReel && currentReel?.user && (
+                <button
+                  onClick={() => {
+                    setShowMoreMenu(false);
+                    if (isGuest) {
+                      setGuestAlert(t.reelViewer.guestMoreActionAlert);
+                      setTimeout(() => setGuestAlert(null), 3500);
+                      return;
+                    }
+                    playClickSound();
+                    const isRestrictedCreator = restrictedByMeSet.has(currentReel.user);
+                    if (isRestrictedCreator) {
+                      void onUnrestrictUser?.(currentReel.user);
+                    } else {
+                      void onRestrictUser?.({
+                        username: currentReel.user,
+                        uid: currentReel.uid,
+                        avatarUrl: currentReel.userAvatar,
+                      });
+                    }
+                  }}
+                  className="w-full py-2.5 px-3 text-left text-sm text-amber-300 hover:bg-amber-500/10 rounded-xl flex items-center gap-3"
+                >
+                  <ShieldCheck size={18} className={restrictedByMeSet.has(currentReel.user) ? 'text-[#00FF88]' : 'text-amber-400'} />
+                  <span>{restrictedByMeSet.has(currentReel.user) ? 'प्रतिबंध हटाएँ' : 'क्रिएटर को सीमित करें'}</span>
+                </button>
+              )}
+
               {/* Report Reel */}
               <button
                 onClick={() => {
@@ -2017,7 +2494,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                   <h3 className="font-bold text-white text-sm">{t.reelViewer.reportModal.title}</h3>
                 </div>
                 <button
-                  onClick={() => setShowReportModal(false)}
+                  onClick={() => {
+                    setShowReportModal(false);
+                    setReportTarget({ type: 'reel' });
+                  }}
                   className="text-zinc-400 hover:text-white p-1"
                 >
                   <X size={18} />
@@ -2034,7 +2514,10 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                     {t.reelViewer.reportModal.submittedDesc}
                   </p>
                   <button
-                    onClick={() => setShowReportModal(false)}
+                    onClick={() => {
+                      setShowReportModal(false);
+                      setReportTarget({ type: 'reel' });
+                    }}
                     className="mt-4 px-6 py-2 rounded-full bg-zinc-800 hover:bg-zinc-700 text-white text-xs font-bold transition-all"
                   >
                     {t.reelViewer.reportModal.okClose}
@@ -2043,7 +2526,11 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               ) : (
                 <>
                   <p className="text-xs text-zinc-400 mb-2.5">
-                    {t.reelViewer.reportModal.selectReasonLabel(currentReel.user)}
+                    {t.reelViewer.reportModal.selectReasonLabel(
+                      reportTarget.type === 'reel'
+                        ? currentReel.user
+                        : reportTarget.targetUsername
+                    )}
                   </p>
 
                   <div className="space-y-1.5 mb-3.5">
@@ -2076,18 +2563,55 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
                   <div className="flex items-center justify-end gap-2 pt-2 border-t border-zinc-800">
                     <button
                       type="button"
-                      onClick={() => setShowReportModal(false)}
+                      onClick={() => {
+                        setShowReportModal(false);
+                        setReportTarget({ type: 'reel' });
+                      }}
                       className="px-3 py-1.5 rounded-xl text-xs font-medium text-zinc-400 hover:text-white"
                     >
                       {t.reelViewer.reportModal.cancelBtn}
                     </button>
                     <button
                       type="button"
-                      onClick={() => {
-                        onReportReel?.(currentReel.id, selectedReportReason);
-                        setReportSubmitted(true);
+                      disabled={isSubmittingReport}
+                      onClick={async () => {
+                        if (isSubmittingReport) return;
+                        if (reportTarget.type === 'reel') {
+                          onReportReel?.(currentReel.id, selectedReportReason);
+                          setReportSubmitted(true);
+                          return;
+                        }
+                        setIsSubmittingReport(true);
+                        try {
+                          const res = await onReportComment?.({
+                            reelId: currentReel.id,
+                            commentId: reportTarget.commentId,
+                            replyId: reportTarget.replyId,
+                            targetUid: reportTarget.targetUid,
+                            targetUsername: reportTarget.targetUsername,
+                            text: reportTarget.text,
+                            reason: selectedReportReason,
+                          });
+                          if (res?.rateLimited || res?.error) {
+                            setShowReportModal(false);
+                            setReportTarget({ type: 'reel' });
+                            return;
+                          }
+                          if (res?.duplicate) {
+                            setModerationNotice(t.reelViewer.commentReportDuplicateNotice);
+                            setTimeout(() => setModerationNotice(null), 2400);
+                            setShowReportModal(false);
+                            setReportTarget({ type: 'reel' });
+                            return;
+                          }
+                          setModerationNotice(t.reelViewer.commentReportedNotice);
+                          setTimeout(() => setModerationNotice(null), 2400);
+                          setReportSubmitted(true);
+                        } finally {
+                          setIsSubmittingReport(false);
+                        }
                       }}
-                      className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg active:scale-95"
+                      className="px-4 py-2 rounded-xl text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white shadow-lg active:scale-95 disabled:opacity-60"
                     >
                       {t.reelViewer.reportModal.submitBtn}
                     </button>
@@ -2260,7 +2784,9 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
               </div>
 
               <p className="text-xs text-zinc-200 leading-relaxed">
-                {t.reelViewer.deleteReelModal.confirmText}
+                {t.reelViewer.moreMenu.editCaption === 'कैप्शन एडिट करें'
+                  ? 'यह रील/पोस्ट "हाल ही में हटाए गए (Recently Deleted)" में 30 दिनों के लिए चली जाएगी। आप इसे कभी भी Restore कर सकते हैं और आपकी Cloudinary फ़ाइल सुरक्षित रहेगी।'
+                  : 'This reel/post will move to Recently Deleted for 30 days. You can restore it anytime and your Cloudinary file stays safe.'}
               </p>
 
               {deleteError && (
@@ -2484,6 +3010,8 @@ export const ReelViewerModal: React.FC<ReelViewerModalProps> = ({
           onClose={() => setShowShareModal(false)}
           reel={currentReel}
           onAddToStory={onAddToStory}
+          onShareReel={onShareReel}
+          onNotInterested={onNotInterested}
         />
       </div>
     </div>

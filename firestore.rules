@@ -2,9 +2,16 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Helper functions
+    // Default-deny catch-all for any unmatched path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== CORE & ADMIN HELPERS ====================
+
     function isAdmin() {
       return request.auth != null
+        && request.auth.token.email_verified == true
         && request.auth.token.email == 'sonalisonalsingh7@gmail.com';
     }
 
@@ -23,6 +30,117 @@ service cloud.firestore {
     function isValidPhoneKey(key) {
       return key is string && key.matches('^[0-9]{7,18}$');
     }
+
+    function safeBlockKey(username) {
+      return username.lower().replace('[^a-z0-9_\\-]', '_');
+    }
+
+    function isBlockedOneWay(blockerUid, targetUid) {
+      return blockerUid is string
+        && targetUid is string
+        && blockerUid != ''
+        && targetUid != ''
+        && blockerUid != targetUid
+        && (
+          exists(/databases/$(database)/documents/blocks/$(blockerUid + '__' + targetUid))
+          || (exists(/databases/$(database)/documents/users/$(targetUid))
+              && 'username' in get(/databases/$(database)/documents/users/$(targetUid)).data
+              && get(/databases/$(database)/documents/users/$(targetUid)).data.username is string
+              && exists(/databases/$(database)/documents/blocks/$(blockerUid + '__' + safeBlockKey(get(/databases/$(database)/documents/users/$(targetUid)).data.username))))
+        );
+    }
+
+    function isBlockedBetween(uidA, uidB) {
+      return isBlockedOneWay(uidA, uidB) || isBlockedOneWay(uidB, uidA);
+    }
+
+    function isNotBlockedFromContent(data) {
+      return !('uid' in data)
+        || !(data.uid is string)
+        || data.uid == ''
+        || data.uid == request.auth.uid
+        || !isBlockedBetween(request.auth.uid, data.uid);
+    }
+
+    function isPrivateProfile(userId) {
+      return isValidId(userId)
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && (
+          get(/databases/$(database)/documents/users/$(userId)).data.isPrivate == true
+          || ('privacySettings' in get(/databases/$(database)/documents/users/$(userId)).data
+              && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings is map
+              && (
+                get(/databases/$(database)/documents/users/$(userId)).data.privacySettings.requireFollowApproval == true
+                || get(/databases/$(database)/documents/users/$(userId)).data.privacySettings.profileVisibility in ['followers', 'only_me']
+              ))
+        );
+    }
+
+    function isOnlyMeProfile(userId) {
+      return isValidId(userId)
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && 'privacySettings' in get(/databases/$(database)/documents/users/$(userId)).data
+        && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings is map
+        && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings.profileVisibility == 'only_me';
+    }
+
+    function isPostsHiddenByPrivacy(userId) {
+      return isPrivateProfile(userId)
+        || (isValidId(userId)
+            && exists(/databases/$(database)/documents/users/$(userId))
+            && 'privacySettings' in get(/databases/$(database)/documents/users/$(userId)).data
+            && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings is map
+            && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings.postsVisibility in ['followers', 'only_me']);
+    }
+
+    function isPostsOnlyMe(userId) {
+      return isValidId(userId)
+        && exists(/databases/$(database)/documents/users/$(userId))
+        && 'privacySettings' in get(/databases/$(database)/documents/users/$(userId)).data
+        && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings is map
+        && get(/databases/$(database)/documents/users/$(userId)).data.privacySettings.postsVisibility == 'only_me';
+    }
+
+    function canViewerGetUserContent(ownerUid) {
+      return !(ownerUid is string)
+        || ownerUid == ''
+        || (request.auth != null && (request.auth.uid == ownerUid || isAdmin()))
+        || (request.auth == null
+            && !isPostsHiddenByPrivacy(ownerUid))
+        || (request.auth != null
+            && !isBlockedBetween(request.auth.uid, ownerUid)
+            && (
+              !isPostsHiddenByPrivacy(ownerUid)
+              || (!isPostsOnlyMe(ownerUid)
+                  && exists(/databases/$(database)/documents/users/$(ownerUid)/followers/$(request.auth.uid)))
+            ));
+    }
+
+    function canViewerGetUserStory(ownerUid) {
+      return (request.auth != null && (request.auth.uid == ownerUid || isAdmin()))
+        || (request.auth == null && !isPrivateProfile(ownerUid))
+        || (request.auth != null
+            && !isBlockedBetween(request.auth.uid, ownerUid)
+            && (
+              !isPrivateProfile(ownerUid)
+              || (!isOnlyMeProfile(ownerUid)
+                  && exists(/databases/$(database)/documents/users/$(ownerUid)/followers/$(request.auth.uid)))
+            ));
+    }
+
+    function canViewerReadSocialGraph(userId) {
+      return (request.auth != null && (userId == request.auth.uid || isAdmin()))
+        || (request.auth == null && !isPrivateProfile(userId))
+        || (request.auth != null
+            && !isBlockedBetween(request.auth.uid, userId)
+            && (
+              !isPrivateProfile(userId)
+              || (!isOnlyMeProfile(userId)
+                  && exists(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)))
+            ));
+    }
+
+    // ==================== REWARDS & BADGE HELPERS ====================
 
     function isSafeNewUserRewardState(data) {
       return (!('isBlueTick' in data) || data.isBlueTick == false)
@@ -94,26 +212,54 @@ service cloud.firestore {
         );
     }
 
+    function isValidDiamondGiftIncrement(oldData, newData, userId) {
+      return request.auth != null
+        && userId != request.auth.uid
+        && newData.diff(oldData).affectedKeys().hasOnly(['username', 'diamonds', 'updatedAt'])
+        && newData.diamonds is number
+        && (
+          (!('diamonds' in oldData) && newData.diamonds >= 1 && newData.diamonds <= 7)
+          || ('diamonds' in oldData
+              && oldData.diamonds is number
+              && newData.diamonds >= oldData.diamonds + 1
+              && newData.diamonds <= oldData.diamonds + 7)
+        );
+    }
+
+    function hasNoPrivateContactFields(data) {
+      return !('email' in data) && !('phone' in data);
+    }
+
+    function doesNotAddOrModifyPrivateContact(oldData, newData) {
+      return (!('email' in newData) || ('email' in oldData && newData.email == oldData.email))
+        && (!('phone' in newData) || ('phone' in oldData && newData.phone == oldData.phone));
+    }
+
+    // ==================== OWNERSHIP & VALIDATION HELPERS ====================
+
     function isOwnerOfContent(data) {
-      return request.auth == null
-        || ('uid' in data && data.uid is string && data.uid == request.auth.uid)
-        || ('user' in data && data.user is string && (
-            (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-              && 'username' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data
-              && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == data.user)
-            || (isValidId(data.user)
-                && exists(/databases/$(database)/documents/usernames/$(data.user))
-                && 'uid' in get(/databases/$(database)/documents/usernames/$(data.user)).data
-                && get(/databases/$(database)/documents/usernames/$(data.user)).data.uid == request.auth.uid)
-            || (isValidId(data.user)
-                && exists(/databases/$(database)/documents/users/$(data.user))
-                && 'uid' in get(/databases/$(database)/documents/users/$(data.user)).data
-                && get(/databases/$(database)/documents/users/$(data.user)).data.uid == request.auth.uid)
-        ));
+      return request.auth != null
+        && (
+          ('uid' in data && data.uid is string && data.uid == request.auth.uid)
+          || ('user' in data && data.user is string && (
+              (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && 'username' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == data.user)
+              || (isValidId(data.user)
+                  && exists(/databases/$(database)/documents/usernames/$(data.user))
+                  && 'uid' in get(/databases/$(database)/documents/usernames/$(data.user)).data
+                  && get(/databases/$(database)/documents/usernames/$(data.user)).data.uid == request.auth.uid)
+              || (isValidId(data.user)
+                  && exists(/databases/$(database)/documents/users/$(data.user))
+                  && 'uid' in get(/databases/$(database)/documents/users/$(data.user)).data
+                  && get(/databases/$(database)/documents/users/$(data.user)).data.uid == request.auth.uid)
+          ))
+        );
     }
 
     function isValidComment(data, reelId, commentId) {
-      return isValidId(reelId)
+      return request.auth != null
+        && isValidId(reelId)
         && isValidId(commentId)
         && data.keys().hasAll(['id', 'reelId', 'uid', 'user', 'text', 'createdAt'])
         && data.keys().hasOnly(['id', 'reelId', 'uid', 'user', 'avatar', 'text', 'timeAgo', 'likes', 'repliesCount', 'createdAt'])
@@ -121,7 +267,7 @@ service cloud.firestore {
         && data.reelId == reelId
         && isValidString(data.uid, 1, 128)
         && data.uid != 'guest_user'
-        && (request.auth == null || data.uid == request.auth.uid)
+        && data.uid == request.auth.uid
         && isValidString(data.user, 1, 60)
         && isValidString(data.text, 1, 1000)
         && data.createdAt is number
@@ -133,7 +279,8 @@ service cloud.firestore {
     }
 
     function isValidCommentReply(data, reelId, commentId, replyId) {
-      return isValidId(reelId)
+      return request.auth != null
+        && isValidId(reelId)
         && isValidId(commentId)
         && isValidId(replyId)
         && data.keys().hasAll(['id', 'reelId', 'commentId', 'uid', 'user', 'text', 'createdAt'])
@@ -143,7 +290,7 @@ service cloud.firestore {
         && data.commentId == commentId
         && isValidString(data.uid, 1, 128)
         && data.uid != 'guest_user'
-        && (request.auth == null || data.uid == request.auth.uid)
+        && data.uid == request.auth.uid
         && isValidString(data.user, 1, 60)
         && isValidString(data.text, 1, 1000)
         && data.createdAt is number
@@ -155,18 +302,21 @@ service cloud.firestore {
     }
 
     function isValidNotification(data, userId, notificationId) {
-      return isValidId(userId)
+      return request.auth != null
+        && isValidId(userId)
         && isValidId(notificationId)
         && userId != 'guest_user'
         && data.keys().hasAll(['id', 'type', 'actorUid', 'actorUsername', 'recipientUid', 'message', 'read', 'createdAt'])
-        && data.keys().hasOnly(['id', 'type', 'actorUid', 'actorUsername', 'actorName', 'actorAvatar', 'recipientUid', 'reelId', 'reelTitle', 'commentText', 'message', 'read', 'createdAt'])
+        && data.keys().hasOnly(['id', 'type', 'actorUid', 'actorUsername', 'actorName', 'actorAvatar', 'recipientUid', 'reelId', 'reelTitle', 'commentId', 'replyId', 'commentText', 'targetType', 'message', 'read', 'createdAt'])
         && data.id == notificationId
         && data.recipientUid == userId
-        && data.type in ['like', 'comment', 'follow']
+        && data.type in ['like', 'comment', 'reply', 'follow', 'follow_request', 'mention', 'message', 'safety_warning']
+        && (data.type != 'safety_warning' || isAdmin())
         && isValidString(data.actorUid, 1, 128)
         && data.actorUid != 'guest_user'
         && data.actorUid != userId
-        && (request.auth == null || data.actorUid == request.auth.uid)
+        && data.actorUid == request.auth.uid
+        && !isBlockedBetween(request.auth.uid, userId)
         && isValidString(data.actorUsername, 1, 60)
         && isValidString(data.message, 1, 500)
         && data.read == false
@@ -176,14 +326,18 @@ service cloud.firestore {
         && (!('actorAvatar' in data) || (data.actorAvatar is string && data.actorAvatar.size() <= 500))
         && (!('reelId' in data) || (data.reelId is string && data.reelId.size() <= 128))
         && (!('reelTitle' in data) || (data.reelTitle is string && data.reelTitle.size() <= 200))
-        && (!('commentText' in data) || (data.commentText is string && data.commentText.size() <= 200));
+        && (!('commentId' in data) || (data.commentId is string && data.commentId.size() <= 128))
+        && (!('replyId' in data) || (data.replyId is string && data.replyId.size() <= 128))
+        && (!('commentText' in data) || (data.commentText is string && data.commentText.size() <= 200))
+        && (!('targetType' in data) || data.targetType in ['reel', 'post', 'profile', 'comment', 'reply', 'message', 'follow_request']);
     }
 
     function isValidBlockedUser(data, userId, blockedKey) {
       return isValidId(userId)
         && isValidId(blockedKey)
         && userId != 'guest_user'
-        && (request.auth == null || userId == request.auth.uid)
+        && request.auth != null
+        && userId == request.auth.uid
         && data.keys().hasAll(['blockId', 'blockerUid', 'blockerUsername', 'blockedUsername', 'blockedAt'])
         && data.keys().hasOnly(['blockId', 'blockerUid', 'blockerUsername', 'blockedUid', 'blockedUsername', 'blockedName', 'blockedAvatar', 'blockedAt'])
         && data.blockerUid == userId
@@ -199,12 +353,13 @@ service cloud.firestore {
 
     function isValidBlockRelation(data, blockId) {
       return isValidId(blockId)
+        && request.auth != null
         && data.keys().hasAll(['blockId', 'blockerUid', 'blockerUsername', 'blockedUsername', 'createdAt'])
         && data.keys().hasOnly(['blockId', 'blockerUid', 'blockerUsername', 'blockedUid', 'blockedUsername', 'createdAt'])
         && data.blockId == blockId
         && isValidId(data.blockerUid)
         && data.blockerUid != 'guest_user'
-        && (request.auth == null || data.blockerUid == request.auth.uid)
+        && data.blockerUid == request.auth.uid
         && isValidString(data.blockerUsername, 1, 60)
         && isValidString(data.blockedUsername, 1, 60)
         && data.createdAt is number
@@ -212,13 +367,236 @@ service cloud.firestore {
         && (!('blockedUid' in data) || (data.blockedUid is string && data.blockedUid.size() <= 128));
     }
 
-    function isValidFollowRequest(data, userId, requesterId) {
+    function isValidMutedUser(data, userId, mutedKey) {
       return isValidId(userId)
+        && isValidId(mutedKey)
+        && userId != 'guest_user'
+        && request.auth != null
+        && userId == request.auth.uid
+        && data.keys().hasAll(['ownerUid', 'mutedUsername', 'mutePosts', 'muteStories', 'mutedAt'])
+        && data.keys().hasOnly(['ownerUid', 'mutedUid', 'mutedUsername', 'mutedName', 'mutedAvatar', 'mutePosts', 'muteStories', 'mutedAt'])
+        && data.ownerUid == userId
+        && isValidString(data.mutedUsername, 1, 60)
+        && data.mutePosts is bool
+        && data.muteStories is bool
+        && data.mutedAt is number
+        && data.mutedAt > 0
+        && (!('mutedUid' in data) || (data.mutedUid is string && data.mutedUid.size() <= 128))
+        && (!('mutedName' in data) || (data.mutedName is string && data.mutedName.size() <= 80))
+        && (!('mutedAvatar' in data) || (data.mutedAvatar is string && data.mutedAvatar.size() <= 500));
+    }
+
+    function isValidRestrictedUser(data, userId, restrictedKey) {
+      return isValidId(userId)
+        && isValidId(restrictedKey)
+        && userId != 'guest_user'
+        && request.auth != null
+        && userId == request.auth.uid
+        && data.keys().hasAll(['ownerUid', 'restrictedUsername', 'restrictedAt'])
+        && data.keys().hasOnly(['ownerUid', 'restrictedUid', 'restrictedUsername', 'restrictedName', 'restrictedAvatar', 'restrictedAt'])
+        && data.ownerUid == userId
+        && isValidString(data.restrictedUsername, 1, 60)
+        && data.restrictedAt is number
+        && data.restrictedAt > 0
+        && (!('restrictedUid' in data) || (data.restrictedUid is string && data.restrictedUid.size() <= 128))
+        && (!('restrictedName' in data) || (data.restrictedName is string && data.restrictedName.size() <= 80))
+        && (!('restrictedAvatar' in data) || (data.restrictedAvatar is string && data.restrictedAvatar.size() <= 500));
+    }
+
+    function isValidSafetyReport(data, reportId) {
+      return isValidId(reportId)
+        && request.auth != null
+        && data.keys().hasAll([
+          'id', 'targetType', 'targetId', 'targetUsername', 'reporterUid',
+          'reporterUsername', 'category', 'reason', 'riskScore', 'riskFlags',
+          'severity', 'status', 'adminAction', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'targetType', 'targetId', 'targetUid', 'targetUsername', 'reporterUid',
+          'reporterUsername', 'category', 'reason', 'details', 'riskScore', 'riskFlags',
+          'severity', 'status', 'adminAction', 'adminNote', 'reviewedBy', 'reviewedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.id == reportId
+        && data.reporterUid == request.auth.uid
+        && data.reporterUid != 'guest_user'
+        && data.targetType in ['reel', 'post', 'user', 'comment', 'message']
+        && isValidString(data.targetId, 1, 128)
+        && isValidString(data.targetUsername, 1, 60)
+        && isValidString(data.reporterUsername, 1, 60)
+        && data.category in ['spam', 'fake_account', 'harassment', 'hate_speech', 'nudity', 'scam', 'impersonation', 'violence', 'other']
+        && isValidString(data.reason, 1, 500)
+        && (!('details' in data) || (data.details is string && data.details.size() <= 500))
+        && (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128))
+        && data.riskScore is number && data.riskScore >= 0 && data.riskScore <= 100
+        && data.riskFlags is list && data.riskFlags.size() <= 20
+        && data.severity in ['low', 'medium', 'high', 'critical']
+        && data.status == 'pending'
+        && data.adminAction == 'none'
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 500))
+        && (!('reviewedBy' in data) || data.reviewedBy == '')
+        && (!('reviewedAt' in data) || data.reviewedAt == null)
+        && data.createdAt is number && data.createdAt > 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidModerationActionLog(data, actionId) {
+      return isValidId(actionId)
+        && isAdmin()
+        && data.keys().hasAll([
+          'id', 'reportId', 'targetType', 'targetId', 'targetUsername',
+          'action', 'adminUid', 'adminEmail', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'reportId', 'targetType', 'targetId', 'targetUid', 'targetUsername',
+          'action', 'note', 'adminUid', 'adminEmail', 'createdAt'
+        ])
+        && data.id == actionId
+        && data.adminUid == request.auth.uid
+        && data.adminEmail == 'sonalisonalsingh7@gmail.com'
+        && data.targetType in ['reel', 'post', 'user', 'comment', 'message']
+        && data.action in ['none', 'dismiss', 'warn_user', 'hide_content', 'restore_content', 'restrict_account', 'suspend_account', 'restore_account']
+        && isValidString(data.reportId, 1, 128)
+        && isValidString(data.targetId, 1, 128)
+        && isValidString(data.targetUsername, 1, 60)
+        && (!('targetUid' in data) || (data.targetUid is string && data.targetUid.size() <= 128))
+        && (!('note' in data) || (data.note is string && data.note.size() <= 500))
+        && data.createdAt is number && data.createdAt > 0;
+    }
+
+    function isConversationIdMember(convId) {
+      let parts = convId.split('__');
+      return request.auth != null
+        && isValidId(convId)
+        && parts.size() == 2
+        && parts[0] != parts[1]
+        && parts[0] < parts[1]
+        && parts[0] != 'guest_user'
+        && parts[1] != 'guest_user'
+        && (parts[0] == request.auth.uid || parts[1] == request.auth.uid);
+    }
+
+    function isConversationMember(convId) {
+      return request.auth != null
+        && isValidId(convId)
+        && exists(/databases/$(database)/documents/conversations/$(convId))
+        && request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participants;
+    }
+
+    function isConversationMemberAfter(convId) {
+      return request.auth != null
+        && isValidId(convId)
+        && existsAfter(/databases/$(database)/documents/conversations/$(convId))
+        && request.auth.uid in getAfter(/databases/$(database)/documents/conversations/$(convId)).data.participants;
+    }
+
+    function isValidConversationCreate(data, convId) {
+      return isConversationIdMember(convId)
+        && data.keys().hasAll([
+          'id', 'participants', 'participantUsernames', 'participantProfiles',
+          'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt',
+          'unreadBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'participants', 'participantUsernames', 'participantProfiles',
+          'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt',
+          'unreadBy', 'createdAt', 'updatedAt'
+        ])
+        && data.id == convId
+        && data.participants is list
+        && data.participants.size() == 2
+        && data.participants[0] is string
+        && data.participants[1] is string
+        && data.participants[0] != data.participants[1]
+        && data.participants[0] < data.participants[1]
+        && data.participants[0] != 'guest_user'
+        && data.participants[1] != 'guest_user'
+        && convId == data.participants[0] + '__' + data.participants[1]
+        && request.auth.uid in data.participants
+        && !isBlockedBetween(data.participants[0], data.participants[1])
+        && data.participantUsernames is list
+        && data.participantUsernames.size() == 2
+        && data.participantProfiles is map
+        && data.participantProfiles.keys().hasAll(data.participants)
+        && data.participantProfiles.keys().hasOnly(data.participants)
+        && data.unreadBy is map
+        && data.unreadBy.keys().hasAll(data.participants)
+        && data.unreadBy.keys().hasOnly(data.participants)
+        && data.lastMessageText is string
+        && data.lastMessageText.size() <= 1000
+        && data.lastMessageSenderUid is string
+        && (data.lastMessageSenderUid == '' || data.lastMessageSenderUid == request.auth.uid)
+        && data.lastMessageAt is number
+        && data.lastMessageAt >= 0
+        && data.createdAt is number
+        && data.createdAt > 0
+        && data.updatedAt is number
+        && data.updatedAt > 0;
+    }
+
+    function isValidPresence(data, userId) {
+      return isValidId(userId)
+        && request.auth != null
+        && userId == request.auth.uid
+        && userId != 'guest_user'
+        && data.keys().hasAll([
+          'uid', 'username', 'isOnline', 'lastSeenAt',
+          'showOnlineStatus', 'showLastSeen', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'isOnline', 'lastSeenAt',
+          'showOnlineStatus', 'showLastSeen', 'updatedAt'
+        ])
+        && data.uid == userId
+        && isValidString(data.username, 1, 60)
+        && data.isOnline is bool
+        && data.lastSeenAt is number && data.lastSeenAt >= 0
+        && data.showOnlineStatus is bool
+        && data.showLastSeen is bool
+        && data.updatedAt is number && data.updatedAt > 0
+        && (data.showOnlineStatus == true || data.isOnline == false)
+        && (data.showLastSeen == true || data.lastSeenAt == 0);
+    }
+
+    function isValidRecommendationProfile(data, userId, docId) {
+      return isValidId(userId)
+        && docId == 'profile'
+        && request.auth != null
+        && userId == request.auth.uid
+        && userId != 'guest_user'
+        && data.keys().hasAll([
+          'uid', 'preferredHashtags', 'preferredCreators', 'preferredSounds',
+          'notInterestedReelIds', 'notInterestedCreators', 'recentSeenReels',
+          'watchStats', 'sharedReelIds', 'commentedReelIds', 'totalWatchSeconds', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'preferredHashtags', 'preferredCreators', 'preferredSounds',
+          'notInterestedReelIds', 'notInterestedCreators', 'recentSeenReels',
+          'watchStats', 'sharedReelIds', 'commentedReelIds', 'totalWatchSeconds', 'updatedAt'
+        ])
+        && data.uid == userId
+        && data.preferredHashtags is map && data.preferredHashtags.size() <= 40
+        && data.preferredCreators is map && data.preferredCreators.size() <= 40
+        && data.preferredSounds is map && data.preferredSounds.size() <= 25
+        && data.notInterestedReelIds is list && data.notInterestedReelIds.size() <= 100
+        && data.notInterestedCreators is list && data.notInterestedCreators.size() <= 50
+        && data.recentSeenReels is map && data.recentSeenReels.size() <= 120
+        && data.watchStats is map && data.watchStats.size() <= 60
+        && data.sharedReelIds is list && data.sharedReelIds.size() <= 60
+        && data.commentedReelIds is list && data.commentedReelIds.size() <= 60
+        && data.totalWatchSeconds is number && data.totalWatchSeconds >= 0
+        && data.updatedAt is number && data.updatedAt > 0;
+    }
+
+    function isValidFollowRequest(data, userId, requesterId) {
+      return request.auth != null
+        && isValidId(userId)
         && isValidId(requesterId)
         && userId != 'guest_user'
         && requesterId != 'guest_user'
         && userId != requesterId
-        && (request.auth == null || requesterId == request.auth.uid)
+        && requesterId == request.auth.uid
+        && !isBlockedBetween(request.auth.uid, userId)
         && data.keys().hasAll(['id', 'requesterUid', 'requesterUsername', 'targetUid', 'targetUsername', 'createdAt'])
         && data.keys().hasOnly(['id', 'requesterUid', 'requesterUsername', 'requesterName', 'requesterAvatar', 'targetUid', 'targetUsername', 'createdAt'])
         && data.id == requesterId
@@ -233,10 +611,11 @@ service cloud.firestore {
     }
 
     function isValidSentFollowRequest(data, userId, targetKey) {
-      return isValidId(userId)
+      return request.auth != null
+        && isValidId(userId)
         && isValidId(targetKey)
         && userId != 'guest_user'
-        && (request.auth == null || userId == request.auth.uid)
+        && userId == request.auth.uid
         && data.keys().hasAll(['id', 'requesterUid', 'targetUid', 'targetUsername', 'createdAt'])
         && data.keys().hasOnly(['id', 'requesterUid', 'targetUid', 'targetUsername', 'targetName', 'targetAvatar', 'createdAt'])
         && data.id == targetKey
@@ -244,6 +623,7 @@ service cloud.firestore {
         && isValidId(data.targetUid)
         && data.targetUid != 'guest_user'
         && data.targetUid != userId
+        && !isBlockedBetween(request.auth.uid, data.targetUid)
         && isValidString(data.targetUsername, 1, 60)
         && data.createdAt is number
         && data.createdAt > 0
@@ -251,66 +631,127 @@ service cloud.firestore {
         && (!('targetAvatar' in data) || (data.targetAvatar is string && data.targetAvatar.size() <= 500));
     }
 
-    // Reels collection
+    // ==================== REELS COLLECTION ====================
+
     match /reels/{reelId} {
-      allow read: if true;
-      allow create: if request.resource.data.title is string
+      allow get: if resource == null || canViewerGetUserContent(resource.data.uid);
+      allow list: if true;
+      allow create: if request.auth != null
+        && isValidId(reelId)
+        && request.resource.data.title is string
         && request.resource.data.user is string
-        && request.resource.data.videoUrl is string;
-      allow update: if (
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'updatedAt'])
-        && isOwnerOfContent(resource.data)
-        && isValidString(request.resource.data.title, 1, 500)
-      ) || (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['title'])
-        && (
-          (request.resource.data.title is string
-            && request.resource.data.user is string
-            && request.resource.data.videoUrl is string)
-          || (request.resource.data.keys().hasAll(['reportsCount', 'isAutoHidden'])
-            && request.resource.data.reportsCount is number
-            && request.resource.data.isAutoHidden is bool)
-          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAccountHidden', 'updatedAt'])
-            && request.resource.data.isAccountHidden is bool)
-          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'updatedAt'])
-            && request.resource.data.comments is string)
-        )
+        && request.resource.data.videoUrl is string
+        && (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid)
+        && isOwnerOfContent(request.resource.data);
+      allow update: if request.auth != null && (
+        // Owner editing their own reel metadata (cannot tamper with moderation fields or steal uid)
+        (isOwnerOfContent(resource.data)
+          && (!('uid' in resource.data) || !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid)
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['reportsCount', 'isAutoHidden'])
+          && request.resource.data.title is string
+          && request.resource.data.user is string
+          && request.resource.data.videoUrl is string)
+        // Admin moderation update
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAutoHidden', 'reportsCount', 'isAccountHidden', 'updatedAt']))
+        // Authenticated report counter increment (+1)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reportsCount', 'isAutoHidden', 'updatedAt'])
+          && request.resource.data.reportsCount is number
+          && ((!('reportsCount' in resource.data) && request.resource.data.reportsCount == 1)
+              || ('reportsCount' in resource.data && request.resource.data.reportsCount == resource.data.reportsCount + 1))
+          && request.resource.data.isAutoHidden is bool)
+        // Owner/Admin account visibility toggle
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAccountHidden', 'updatedAt'])
+          && request.resource.data.isAccountHidden is bool
+          && (isOwnerOfContent(resource.data) || isAdmin()))
+        // Authenticated comment count string sync (blocked users denied)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'updatedAt'])
+          && request.resource.data.comments is string
+          && isNotBlockedFromContent(resource.data))
+        // Authenticated atomic likes counter sync (±1, blocked users denied)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'likesCount', 'updatedAt'])
+          && (!('likes' in request.resource.data) || (request.resource.data.likes is string && request.resource.data.likes.size() <= 24))
+          && request.resource.data.likesCount is number
+          && request.resource.data.likesCount >= 0
+          && isNotBlockedFromContent(resource.data)
+          && ((!('likesCount' in resource.data) && request.resource.data.likesCount <= 10000000)
+              || ('likesCount' in resource.data && resource.data.likesCount is number
+                  && (request.resource.data.likesCount == resource.data.likesCount + 1
+                      || request.resource.data.likesCount == resource.data.likesCount - 1
+                      || request.resource.data.likesCount == resource.data.likesCount))))
+        // Authenticated share counter increment (+1, blocked users denied)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['shares', 'sharesCount', 'updatedAt'])
+          && (!('shares' in request.resource.data) || (request.resource.data.shares is string && request.resource.data.shares.size() <= 24))
+          && request.resource.data.sharesCount is number
+          && isNotBlockedFromContent(resource.data)
+          && ((!('sharesCount' in resource.data) && request.resource.data.sharesCount >= 1 && request.resource.data.sharesCount <= 1000000)
+              || ('sharesCount' in resource.data && resource.data.sharesCount is number && request.resource.data.sharesCount == resource.data.sharesCount + 1)))
       );
-      allow delete: if isOwnerOfContent(resource.data);
+      allow delete: if isOwnerOfContent(resource.data) || isAdmin();
 
       // Reel comments subcollection
       match /comments/{commentId} {
-        allow read: if true;
-        allow create: if isValidComment(request.resource.data, reelId, commentId);
-        allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'repliesCount'])
+        allow get: if resource == null
+          || request.auth == null
+          || !exists(/databases/$(database)/documents/reels/$(reelId))
+          || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data);
+        allow list: if true;
+        allow create: if isValidComment(request.resource.data, reelId, commentId)
+          && (!exists(/databases/$(database)/documents/reels/$(reelId))
+              || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data));
+        allow update: if request.auth != null
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes', 'repliesCount'])
           && request.resource.data.diff(resource.data).affectedKeys().size() >= 1
-          && (!('likes' in request.resource.data) || (request.resource.data.likes is number && request.resource.data.likes >= 0))
-          && (!('repliesCount' in request.resource.data) || (request.resource.data.repliesCount is number && request.resource.data.repliesCount >= 0));
-        allow delete: if request.auth == null
-          || resource.data.uid == request.auth.uid
+          && (!exists(/databases/$(database)/documents/reels/$(reelId))
+              || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['likes'])
+              || (request.resource.data.likes is number
+                  && request.resource.data.likes >= 0
+                  && ((!('likes' in resource.data) && request.resource.data.likes <= 1)
+                      || ('likes' in resource.data && resource.data.likes is number
+                          && (request.resource.data.likes == resource.data.likes + 1
+                              || request.resource.data.likes == resource.data.likes - 1
+                              || request.resource.data.likes == resource.data.likes)))))
+          && (!request.resource.data.diff(resource.data).affectedKeys().hasAny(['repliesCount'])
+              || (request.resource.data.repliesCount is number
+                  && request.resource.data.repliesCount >= 0
+                  && ((!('repliesCount' in resource.data) && request.resource.data.repliesCount <= 1)
+                      || ('repliesCount' in resource.data && resource.data.repliesCount is number
+                          && (request.resource.data.repliesCount == resource.data.repliesCount + 1
+                              || request.resource.data.repliesCount == resource.data.repliesCount - 1
+                              || request.resource.data.repliesCount == resource.data.repliesCount)))));
+        allow delete: if request.auth != null && (
+          resource.data.uid == request.auth.uid
+          || isAdmin()
           || (exists(/databases/$(database)/documents/reels/$(reelId))
-              && isOwnerOfContent(get(/databases/$(database)/documents/reels/$(reelId)).data));
+              && isOwnerOfContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
+        );
 
-        // Per-comment likes subcollection
+        // Per-comment likes subcollection (create-only prevents duplicate likes)
         match /likes/{userId} {
           allow read: if isValidId(reelId) && isValidId(commentId) && isValidId(userId);
-          allow create, update: if isValidId(reelId)
+          allow create: if request.auth != null
+            && isValidId(reelId)
             && isValidId(commentId)
             && isValidId(userId)
             && userId != 'guest_user'
-            && (request.auth == null || userId == request.auth.uid)
+            && userId == request.auth.uid
+            && (!exists(/databases/$(database)/documents/reels/$(reelId))
+                || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
             && request.resource.data.keys().hasAll(['uid', 'commentId', 'reelId', 'createdAt'])
             && request.resource.data.keys().hasOnly(['uid', 'commentId', 'reelId', 'createdAt'])
             && request.resource.data.uid == userId
             && request.resource.data.commentId == commentId
             && request.resource.data.reelId == reelId
             && request.resource.data.createdAt is number;
-          allow delete: if isValidId(reelId)
+          allow update: if false;
+          allow delete: if request.auth != null
+            && isValidId(reelId)
             && isValidId(commentId)
             && isValidId(userId)
             && userId != 'guest_user'
-            && (request.auth == null
-                || userId == request.auth.uid
+            && (userId == request.auth.uid
+                || isAdmin()
                 || (exists(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId))
                     && get(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId)).data.uid == request.auth.uid)
                 || (exists(/databases/$(database)/documents/reels/$(reelId))
@@ -319,27 +760,46 @@ service cloud.firestore {
 
         // Comment replies subcollection
         match /replies/{replyId} {
-          allow read: if true;
-          allow create: if isValidCommentReply(request.resource.data, reelId, commentId, replyId);
-          allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+          allow get: if resource == null
+            || request.auth == null
+            || !exists(/databases/$(database)/documents/reels/$(reelId))
+            || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data);
+          allow list: if true;
+          allow create: if isValidCommentReply(request.resource.data, reelId, commentId, replyId)
+            && (!exists(/databases/$(database)/documents/reels/$(reelId))
+                || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data));
+          allow update: if request.auth != null
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likes'])
+            && (!exists(/databases/$(database)/documents/reels/$(reelId))
+                || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
             && request.resource.data.likes is number
-            && request.resource.data.likes >= 0;
-          allow delete: if request.auth == null
-            || resource.data.uid == request.auth.uid
+            && request.resource.data.likes >= 0
+            && ((!('likes' in resource.data) && request.resource.data.likes <= 1)
+                || ('likes' in resource.data && resource.data.likes is number
+                    && (request.resource.data.likes == resource.data.likes + 1
+                        || request.resource.data.likes == resource.data.likes - 1
+                        || request.resource.data.likes == resource.data.likes)));
+          allow delete: if request.auth != null && (
+            resource.data.uid == request.auth.uid
+            || isAdmin()
             || (exists(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId))
                 && get(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId)).data.uid == request.auth.uid)
             || (exists(/databases/$(database)/documents/reels/$(reelId))
-                && isOwnerOfContent(get(/databases/$(database)/documents/reels/$(reelId)).data));
+                && isOwnerOfContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
+          );
 
-          // Per-reply likes subcollection
+          // Per-reply likes subcollection (create-only prevents duplicate likes)
           match /likes/{userId} {
             allow read: if isValidId(reelId) && isValidId(commentId) && isValidId(replyId) && isValidId(userId);
-            allow create, update: if isValidId(reelId)
+            allow create: if request.auth != null
+              && isValidId(reelId)
               && isValidId(commentId)
               && isValidId(replyId)
               && isValidId(userId)
               && userId != 'guest_user'
-              && (request.auth == null || userId == request.auth.uid)
+              && userId == request.auth.uid
+              && (!exists(/databases/$(database)/documents/reels/$(reelId))
+                  || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
               && request.resource.data.keys().hasAll(['uid', 'replyId', 'commentId', 'reelId', 'createdAt'])
               && request.resource.data.keys().hasOnly(['uid', 'replyId', 'commentId', 'reelId', 'createdAt'])
               && request.resource.data.uid == userId
@@ -347,13 +807,15 @@ service cloud.firestore {
               && request.resource.data.commentId == commentId
               && request.resource.data.reelId == reelId
               && request.resource.data.createdAt is number;
-            allow delete: if isValidId(reelId)
+            allow update: if false;
+            allow delete: if request.auth != null
+              && isValidId(reelId)
               && isValidId(commentId)
               && isValidId(replyId)
               && isValidId(userId)
               && userId != 'guest_user'
-              && (request.auth == null
-                  || userId == request.auth.uid
+              && (userId == request.auth.uid
+                  || isAdmin()
                   || (exists(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId)/replies/$(replyId))
                       && get(/databases/$(database)/documents/reels/$(reelId)/comments/$(commentId)/replies/$(replyId)).data.uid == request.auth.uid)
                   || (exists(/databases/$(database)/documents/reels/$(reelId))
@@ -362,126 +824,240 @@ service cloud.firestore {
         }
       }
 
-      // Reel likes subcollection
+      // Reel likes subcollection (create-only prevents duplicate likes)
       match /likes/{userId} {
         allow read: if isValidId(reelId) && isValidId(userId);
-        allow create, update: if isValidId(reelId)
+        allow create: if request.auth != null
+          && isValidId(reelId)
           && isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid)
+          && userId == request.auth.uid
+          && (!exists(/databases/$(database)/documents/reels/$(reelId))
+              || isNotBlockedFromContent(get(/databases/$(database)/documents/reels/$(reelId)).data))
           && request.resource.data.keys().hasAll(['uid', 'reelId', 'createdAt'])
           && request.resource.data.keys().hasOnly(['uid', 'reelId', 'createdAt'])
           && request.resource.data.uid == userId
           && request.resource.data.reelId == reelId
           && request.resource.data.createdAt is number;
-        allow delete: if isValidId(reelId)
+        allow update: if false;
+        allow delete: if request.auth != null
+          && isValidId(reelId)
           && isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
+          && (userId == request.auth.uid
+              || isAdmin()
               || (exists(/databases/$(database)/documents/reels/$(reelId))
                   && isOwnerOfContent(get(/databases/$(database)/documents/reels/$(reelId)).data)));
       }
     }
 
-    // Stories collection (owner-only create/update/delete, no guest writes)
+    // ==================== STORIES COLLECTION ====================
+
     match /stories/{storyId} {
-      allow read: if true;
-      allow create, update: if isValidId(storyId)
+      allow get: if resource == null || canViewerGetUserStory(storyId);
+      allow list: if true;
+      allow create, update: if request.auth != null
+        && isValidId(storyId)
         && storyId != 'guest_user'
-        && (request.auth == null || storyId == request.auth.uid)
+        && storyId == request.auth.uid
         && request.resource.data.keys().hasAll(['id', 'userId', 'username', 'slides'])
         && request.resource.data.id == storyId
         && request.resource.data.userId == storyId
         && isValidString(request.resource.data.username, 1, 60)
         && request.resource.data.slides is list
         && request.resource.data.slides.size() <= 30;
-      allow delete: if isValidId(storyId)
+      allow delete: if request.auth != null
+        && isValidId(storyId)
         && storyId != 'guest_user'
-        && resource.data.userId == storyId
-        && (request.auth == null || storyId == request.auth.uid);
+        && (storyId == request.auth.uid || isAdmin());
+
+      // Story seen list / viewers subcollection (strict owner-only list; viewer can only write own record if not blocked)
+      match /views/{viewerUid} {
+        allow get: if isValidId(storyId)
+          && isValidId(viewerUid)
+          && request.auth != null
+          && (storyId == request.auth.uid || viewerUid == request.auth.uid);
+        allow list: if isValidId(storyId)
+          && request.auth != null
+          && storyId == request.auth.uid;
+        allow create, update: if isValidId(storyId)
+          && isValidId(viewerUid)
+          && storyId != 'guest_user'
+          && viewerUid != 'guest_user'
+          && viewerUid != storyId
+          && request.auth != null
+          && viewerUid == request.auth.uid
+          && !isBlockedBetween(request.auth.uid, storyId)
+          && request.resource.data.keys().hasAll(['viewerUid', 'viewerUsername', 'seenAt'])
+          && request.resource.data.keys().hasOnly(['viewerUid', 'viewerUsername', 'viewerAvatar', 'seenAt', 'latestSlideTs', 'slideIds'])
+          && request.resource.data.viewerUid == viewerUid
+          && isValidString(request.resource.data.viewerUsername, 1, 60)
+          && (!('viewerAvatar' in request.resource.data) || (request.resource.data.viewerAvatar is string && request.resource.data.viewerAvatar.size() <= 500))
+          && request.resource.data.seenAt is number
+          && request.resource.data.seenAt > 0
+          && (!('latestSlideTs' in request.resource.data) || (request.resource.data.latestSlideTs is number && request.resource.data.latestSlideTs >= 0))
+          && (!('slideIds' in request.resource.data) || (request.resource.data.slideIds is list && request.resource.data.slideIds.size() <= 30));
+        allow delete: if isValidId(storyId)
+          && isValidId(viewerUid)
+          && request.auth != null
+          && (storyId == request.auth.uid || viewerUid == request.auth.uid || isAdmin());
+      }
     }
 
-    // Posts collection
+    // ==================== POSTS COLLECTION ====================
+
     match /posts/{postId} {
-      allow read: if true;
-      allow create: if request.resource.data.user is string
-        && request.resource.data.mediaUrl is string;
-      allow update: if (
-        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['caption', 'updatedAt'])
-        && isOwnerOfContent(resource.data)
-        && isValidString(request.resource.data.caption, 1, 500)
-      ) || (
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['caption'])
-        && (
-          (request.resource.data.user is string
-            && request.resource.data.mediaUrl is string)
-          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAccountHidden', 'updatedAt'])
-            && request.resource.data.isAccountHidden is bool)
-        )
+      allow get: if resource == null || canViewerGetUserContent(resource.data.uid);
+      allow list: if true;
+      allow create: if request.auth != null
+        && isValidId(postId)
+        && request.resource.data.user is string
+        && request.resource.data.mediaUrl is string
+        && (!('uid' in request.resource.data) || request.resource.data.uid == request.auth.uid)
+        && isOwnerOfContent(request.resource.data);
+      allow update: if request.auth != null && (
+        // Owner editing their own post (cannot steal uid)
+        (isOwnerOfContent(resource.data)
+          && (!('uid' in resource.data) || !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid)
+          && request.resource.data.user is string
+          && request.resource.data.mediaUrl is string)
+        // Admin moderation update
+        || (isAdmin()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAccountHidden', 'isAutoHidden', 'updatedAt']))
+        // Owner/Admin account visibility toggle
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isAccountHidden', 'updatedAt'])
+          && request.resource.data.isAccountHidden is bool
+          && (isOwnerOfContent(resource.data) || isAdmin()))
       );
-      allow delete: if isOwnerOfContent(resource.data);
+      allow delete: if isOwnerOfContent(resource.data) || isAdmin();
     }
 
-    // Users collection
+    // ==================== USERS COLLECTION (PUBLIC PROFILE ONLY; NO EMAIL/PHONE) ====================
+
     match /users/{userId} {
       allow read: if true;
-      allow create: if request.resource.data.username is string
+      allow create: if request.auth != null
+        && isValidId(userId)
+        && userId != 'guest_user'
+        && request.resource.data.username is string
+        && hasNoPrivateContactFields(request.resource.data)
         && (
           isAdmin()
-          || isSafeNewUserRewardState(request.resource.data)
-          || (request.auth != null
-              && 'uid' in request.resource.data
-              && request.resource.data.uid == request.auth.uid
-              && userId != request.auth.uid
-              && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+          || (
+            (userId == request.auth.uid
+              || ('uid' in request.resource.data && request.resource.data.uid == request.auth.uid))
+            && (
+              isSafeNewUserRewardState(request.resource.data)
+              || ('uid' in request.resource.data
+                  && request.resource.data.uid == request.auth.uid
+                  && userId != request.auth.uid
+                  && exists(/databases/$(database)/documents/users/$(request.auth.uid)))
+            )
+          )
         );
-      allow update: if request.resource.data.username is string
+      allow update: if request.auth != null
+        && request.resource.data.username is string
+        && doesNotAddOrModifyPrivateContact(resource.data, request.resource.data)
         && (
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-            'isBlueTick',
-            'isPremium',
-            'successfulReferrals',
-            'totalLifetimeReferrals',
-            'blueBadgeActivatedAt',
-            'blueBadgeExpiresAt',
-            'premiumActivatedAt',
-            'premiumBadgeExpiresAt',
-            'badgeExpiryDate',
-            'blueBadgeClaimCount',
-            'premiumBadgeClaimCount'
-          ])
-          || isAdmin()
+          // Admin full control (still cannot write email/phone onto public doc)
+          isAdmin()
+          // Owner updating own primary profile or own username mirror doc
+          || (
+            (userId == request.auth.uid
+              || ('uid' in resource.data && resource.data.uid == request.auth.uid))
+            && (!('uid' in resource.data) || !('uid' in request.resource.data) || request.resource.data.uid == resource.data.uid)
+            && (
+              !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+                'isBlueTick',
+                'isPremium',
+                'successfulReferrals',
+                'totalLifetimeReferrals',
+                'blueBadgeActivatedAt',
+                'blueBadgeExpiresAt',
+                'premiumActivatedAt',
+                'premiumBadgeExpiresAt',
+                'badgeExpiryDate',
+                'blueBadgeClaimCount',
+                'premiumBadgeClaimCount',
+                'isAccountRestricted',
+                'isAccountSuspended',
+                'safetyWarningCount',
+                'lastWarningAt',
+                'safetyStatus'
+              ])
+              || isValidOwnerBadgeUpdate(resource.data, request.resource.data, userId)
+              || (
+                'uid' in request.resource.data
+                && request.resource.data.uid == request.auth.uid
+                && userId != request.auth.uid
+                && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+                && (!('isBlueTick' in request.resource.data)
+                    || ('isBlueTick' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBlueTick == request.resource.data.isBlueTick))
+                && (!('isPremium' in request.resource.data)
+                    || ('isPremium' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPremium == request.resource.data.isPremium))
+                && (!('successfulReferrals' in request.resource.data)
+                    || ('successfulReferrals' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
+                        && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.successfulReferrals == request.resource.data.successfulReferrals))
+                && (!('isAccountSuspended' in request.resource.data)
+                    || request.resource.data.isAccountSuspended == resource.data.isAccountSuspended)
+                && (!('isAccountRestricted' in request.resource.data)
+                    || request.resource.data.isAccountRestricted == resource.data.isAccountRestricted)
+                && (!('safetyStatus' in request.resource.data)
+                    || request.resource.data.safetyStatus == resource.data.safetyStatus)
+              )
+            )
+          )
+          // Referral transaction reward increment for referrer
           || isValidReferrerRewardIncrement(resource.data, request.resource.data, userId)
-          || isValidOwnerBadgeUpdate(resource.data, request.resource.data, userId)
-          || (request.auth != null
-              && 'uid' in request.resource.data
-              && request.resource.data.uid == request.auth.uid
-              && userId != request.auth.uid
-              && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
-              && (!('isBlueTick' in request.resource.data)
-                  || ('isBlueTick' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
-                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isBlueTick == request.resource.data.isBlueTick))
-              && (!('isPremium' in request.resource.data)
-                  || ('isPremium' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
-                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.isPremium == request.resource.data.isPremium))
-              && (!('successfulReferrals' in request.resource.data)
-                  || ('successfulReferrals' in getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data
-                      && getAfter(/databases/$(database)/documents/users/$(request.auth.uid)).data.successfulReferrals == request.resource.data.successfulReferrals)))
+          // Narrow 1-7 diamond gift increment for another creator
+          || isValidDiamondGiftIncrement(resource.data, request.resource.data, userId)
         );
-      allow delete: if isValidId(userId)
+      allow delete: if request.auth != null
+        && isValidId(userId)
         && userId != 'guest_user'
-        && (request.auth == null
-            || userId == request.auth.uid
-            || ('uid' in resource.data && resource.data.uid == request.auth.uid));
+        && (userId == request.auth.uid
+            || ('uid' in resource.data && resource.data.uid == request.auth.uid)
+            || isAdmin());
 
-      // Saved reels subcollection (per-user bookmarks)
+      // Owner-only & Admin-only private contact details (email, phone)
+      match /private/{docId} {
+        allow get: if isValidId(userId)
+          && userId != 'guest_user'
+          && docId == 'contact'
+          && request.auth != null
+          && (userId == request.auth.uid || isAdmin());
+        allow list: if false;
+        allow create, update: if isValidId(userId)
+          && userId != 'guest_user'
+          && docId == 'contact'
+          && request.auth != null
+          && userId == request.auth.uid
+          && request.resource.data.keys().hasAll(['updatedAt'])
+          && request.resource.data.keys().hasOnly(['email', 'phone', 'updatedAt'])
+          && (!('email' in request.resource.data) || (request.resource.data.email is string && request.resource.data.email.size() <= 200))
+          && (!('phone' in request.resource.data) || (request.resource.data.phone is string && request.resource.data.phone.size() <= 32))
+          && request.resource.data.updatedAt is number
+          && request.resource.data.updatedAt > 0;
+        allow delete: if isValidId(userId)
+          && userId != 'guest_user'
+          && docId == 'contact'
+          && request.auth != null
+          && (userId == request.auth.uid || isAdmin());
+      }
+
+      // Saved reels subcollection (strict owner-only bookmarks)
       match /saved/{reelId} {
-        allow read: if isValidId(userId) && userId != 'guest_user';
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidId(userId)
           && isValidId(reelId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid)
+          && request.auth != null
+          && userId == request.auth.uid
           && request.resource.data.keys().hasAll(['reelId', 'uid', 'savedAt'])
           && request.resource.data.keys().hasOnly(['reelId', 'uid', 'savedAt'])
           && request.resource.data.reelId == reelId
@@ -490,16 +1066,21 @@ service cloud.firestore {
         allow delete: if isValidId(userId)
           && isValidId(reelId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
       }
 
-      // Disliked reels subcollection (per-user dislikes)
+      // Disliked reels subcollection (strict owner-only dislikes)
       match /disliked/{reelId} {
-        allow read: if isValidId(userId) && userId != 'guest_user';
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidId(userId)
           && isValidId(reelId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid)
+          && request.auth != null
+          && userId == request.auth.uid
           && request.resource.data.keys().hasAll(['reelId', 'uid', 'dislikedAt'])
           && request.resource.data.keys().hasOnly(['reelId', 'uid', 'dislikedAt'])
           && request.resource.data.reelId == reelId
@@ -508,69 +1089,70 @@ service cloud.firestore {
         allow delete: if isValidId(userId)
           && isValidId(reelId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
       }
 
-      // User notifications subcollection
+      // User notifications subcollection (owner reads/marks/deletes; verified non-blocked actor creates)
       match /notifications/{notificationId} {
         allow get: if isValidId(userId)
           && isValidId(notificationId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow list: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidNotification(request.resource.data, userId, notificationId);
         allow update: if isValidId(userId)
           && isValidId(notificationId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid)
+          && request.auth != null
+          && userId == request.auth.uid
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read'])
           && request.resource.data.read == true;
         allow delete: if isValidId(userId)
           && isValidId(notificationId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
       }
 
-      // Following subcollection (per-user followed creators)
+      // Following subcollection (respects private/only_me profiles and mutual blocks)
       match /following/{targetUsername} {
         allow read: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
-              || !exists(/databases/$(database)/documents/users/$(userId))
-              || get(/databases/$(database)/documents/users/$(userId)).data.isPrivate != true
-              || exists(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)));
-        allow create, update: if isValidId(userId)
+          && canViewerReadSocialGraph(userId);
+        allow create, update: if request.auth != null
+          && isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
-              || (exists(/databases/$(database)/documents/users/$(request.auth.uid)/followRequests/$(userId))
+          && (userId == request.auth.uid
+              || (!isBlockedBetween(request.auth.uid, userId)
+                  && exists(/databases/$(database)/documents/users/$(request.auth.uid)/followRequests/$(userId))
                   && (!('targetUid' in request.resource.data) || request.resource.data.targetUid == request.auth.uid)));
-        allow delete: if isValidId(userId)
+        allow delete: if request.auth != null
+          && isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
+          && (userId == request.auth.uid
               || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
                   && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == targetUsername));
       }
 
-      // Followers subcollection (users who follow this user, hidden from non-followers when isPrivate == true)
+      // Followers subcollection (respects private/only_me profiles and mutual blocks)
       match /followers/{followerId} {
         allow read: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
-              || !exists(/databases/$(database)/documents/users/$(userId))
-              || get(/databases/$(database)/documents/users/$(userId)).data.isPrivate != true
-              || exists(/databases/$(database)/documents/users/$(userId)/followers/$(request.auth.uid)));
-        allow create, update: if isValidId(userId)
+          && canViewerReadSocialGraph(userId);
+        allow create, update: if request.auth != null
+          && isValidId(userId)
           && isValidId(followerId)
           && userId != 'guest_user'
           && followerId != 'guest_user'
-          && (request.auth == null || followerId == request.auth.uid || userId == request.auth.uid)
+          && (followerId == request.auth.uid || userId == request.auth.uid)
+          && (userId == request.auth.uid || !isBlockedBetween(request.auth.uid, userId))
+          && (followerId == request.auth.uid || !isBlockedBetween(request.auth.uid, followerId))
           && request.resource.data.keys().hasAll(['uid', 'username', 'followedAt'])
           && request.resource.data.keys().hasOnly(['uid', 'username', 'name', 'avatarUrl', 'followedAt'])
           && request.resource.data.uid == followerId
@@ -579,13 +1161,12 @@ service cloud.firestore {
           && request.resource.data.followedAt > 0
           && (!('name' in request.resource.data) || (request.resource.data.name is string && request.resource.data.name.size() <= 80))
           && (!('avatarUrl' in request.resource.data) || (request.resource.data.avatarUrl is string && request.resource.data.avatarUrl.size() <= 500));
-        allow delete: if isValidId(userId)
+        allow delete: if request.auth != null
+          && isValidId(userId)
           && isValidId(followerId)
           && userId != 'guest_user'
           && followerId != 'guest_user'
-          && (request.auth == null
-              || followerId == request.auth.uid
-              || userId == request.auth.uid);
+          && (followerId == request.auth.uid || userId == request.auth.uid);
       }
 
       // Incoming follow requests for a private user
@@ -593,19 +1174,18 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && isValidId(requesterId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
-              || requesterId == request.auth.uid);
+          && request.auth != null
+          && (userId == request.auth.uid || requesterId == request.auth.uid);
         allow list: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidFollowRequest(request.resource.data, userId, requesterId);
         allow delete: if isValidId(userId)
           && isValidId(requesterId)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
-              || requesterId == request.auth.uid);
+          && request.auth != null
+          && (userId == request.auth.uid || requesterId == request.auth.uid);
       }
 
       // Outgoing sent follow requests sent by a user
@@ -613,46 +1193,75 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && isValidId(targetKey)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
+          && request.auth != null
+          && (userId == request.auth.uid
               || (resource != null && resource.data.targetUid == request.auth.uid));
         allow list: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidSentFollowRequest(request.resource.data, userId, targetKey);
         allow delete: if isValidId(userId)
           && isValidId(targetKey)
           && userId != 'guest_user'
-          && (request.auth == null
-              || userId == request.auth.uid
+          && request.auth != null
+          && (userId == request.auth.uid
               || (resource != null && resource.data.targetUid == request.auth.uid));
       }
 
-      // Blocked users subcollection (per-user block list)
+      // Blocked users subcollection (strict owner-only authenticated access)
       match /blocked/{blockedKey} {
-        allow get: if isValidId(userId)
-          && isValidId(blockedKey)
+        allow get, list: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
-        allow list: if isValidId(userId)
-          && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidBlockedUser(request.resource.data, userId, blockedKey);
         allow delete: if isValidId(userId)
           && isValidId(blockedKey)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
       }
 
-      // Seen stories subcollection (per-user seen/unseen ring tracking)
+      // Muted users subcollection (strict owner-only privacy)
+      match /muted/{mutedKey} {
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
+        allow create, update: if isValidMutedUser(request.resource.data, userId, mutedKey);
+        allow delete: if isValidId(userId)
+          && isValidId(mutedKey)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
+      }
+
+      // Restricted users subcollection (strict owner-only privacy)
+      match /restricted/{restrictedKey} {
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
+        allow create, update: if isValidRestrictedUser(request.resource.data, userId, restrictedKey);
+        allow delete: if isValidId(userId)
+          && isValidId(restrictedKey)
+          && userId != 'guest_user'
+          && request.auth != null
+          && userId == request.auth.uid;
+      }
+
+      // Seen stories subcollection (strict owner-only ring tracking)
       match /seenStories/{storyId} {
         allow get, list: if isValidId(userId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
         allow create, update: if isValidId(userId)
           && isValidId(storyId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid)
+          && request.auth != null
+          && userId == request.auth.uid
           && request.resource.data.keys().hasAll(['storyId', 'seenAt', 'latestSlideTs'])
           && request.resource.data.keys().hasOnly(['storyId', 'seenAt', 'latestSlideTs'])
           && request.resource.data.storyId == storyId
@@ -663,50 +1272,108 @@ service cloud.firestore {
         allow delete: if isValidId(userId)
           && isValidId(storyId)
           && userId != 'guest_user'
-          && (request.auth == null || userId == request.auth.uid);
+          && request.auth != null
+          && userId == request.auth.uid;
+      }
+
+      // Owner-only Archive & Recently Deleted Vault
+      match /contentVault/{vaultId} {
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId;
+        allow create, update: if isValidId(userId)
+          && isValidId(vaultId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.status in ['archived', 'deleted']
+          && request.resource.data.itemType in ['reel', 'post', 'story'];
+        allow delete: if isValidId(userId)
+          && isValidId(vaultId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId;
+      }
+
+      // Owner-only append-only backup manifests saved prior to permanent deletion
+      match /deletedBackups/{backupId} {
+        allow get, list: if isValidId(userId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId;
+        allow create: if isValidId(userId)
+          && isValidId(backupId)
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId
+          && request.resource.data.ownerUid == request.auth.uid;
+      }
+
+      // Owner-only compact recommendation profile
+      match /recommendation/{docId} {
+        allow get: if isValidId(userId)
+          && docId == 'profile'
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId;
+        allow list: if false;
+        allow create, update: if isValidRecommendationProfile(request.resource.data, userId, docId);
+        allow delete: if isValidId(userId)
+          && docId == 'profile'
+          && userId != 'guest_user'
+          && request.auth != null
+          && request.auth.uid == userId;
       }
     }
 
-    // Mutual block relation index ('who blocked whom')
+    // ==================== MUTUAL BLOCK INDEX ====================
+
     match /blocks/{blockId} {
       allow get: if isValidId(blockId)
-        && (request.auth == null
-            || resource == null
+        && request.auth != null
+        && (resource == null
             || resource.data.blockerUid == request.auth.uid
             || resource.data.blockedUid == request.auth.uid
             || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
                 && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == resource.data.blockedUsername));
-      allow list: if request.auth == null
-        || resource.data.blockerUid == request.auth.uid
-        || resource.data.blockedUid == request.auth.uid
-        || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == resource.data.blockedUsername);
+      allow list: if request.auth != null
+        && (resource.data.blockerUid == request.auth.uid
+            || resource.data.blockedUid == request.auth.uid
+            || (exists(/databases/$(database)/documents/users/$(request.auth.uid))
+                && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.username == resource.data.blockedUsername));
       allow create, update: if isValidBlockRelation(request.resource.data, blockId);
       allow delete: if isValidId(blockId)
+        && request.auth != null
         && resource.data.blockerUid != 'guest_user'
-        && (request.auth == null || resource.data.blockerUid == request.auth.uid);
+        && resource.data.blockerUid == request.auth.uid;
     }
 
-    // Unique usernames ownership index
+    // ==================== USERNAMES OWNERSHIP INDEX ====================
+
     match /usernames/{username} {
       allow read: if true;
-      allow create, update: if isValidId(username)
+      allow create, update: if request.auth != null
+        && isValidId(username)
         && username.matches('^[a-z0-9_]{3,30}$')
         && request.resource.data.keys().hasAll(['uid', 'username', 'updatedAt'])
         && request.resource.data.keys().hasOnly(['uid', 'username', 'updatedAt'])
         && isValidId(request.resource.data.uid)
         && request.resource.data.uid != 'guest_user'
-        && (request.auth == null || request.resource.data.uid == request.auth.uid)
+        && request.resource.data.uid == request.auth.uid
         && request.resource.data.username == username
         && request.resource.data.updatedAt is number
         && (!exists(/databases/$(database)/documents/usernames/$(username))
-            || get(/databases/$(database)/documents/usernames/$(username)).data.uid == request.resource.data.uid);
-      allow delete: if isValidId(username)
+            || get(/databases/$(database)/documents/usernames/$(username)).data.uid == request.auth.uid);
+      allow delete: if request.auth != null
+        && isValidId(username)
         && resource.data.uid != 'guest_user'
-        && (request.auth == null || resource.data.uid == request.auth.uid);
+        && resource.data.uid == request.auth.uid;
     }
 
-    // In-app Feedback & Bug Reports collection
+    // ==================== FEEDBACK & MODERATION ====================
+
     match /feedback/{feedbackId} {
       allow read: if false;
       allow create: if isValidString(request.resource.data.message, 1, 5000)
@@ -715,16 +1382,126 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Reel Moderation Reports collection
     match /reel_reports/{reportId} {
-      allow read: if false;
-      allow create, update: if isValidString(request.resource.data.reelId, 1, 200)
-                            && isValidString(request.resource.data.reporterId, 1, 200)
-                            && isValidString(request.resource.data.reason, 1, 500);
+      allow get: if isAdmin() || (request.auth != null && resource != null && resource.data.reporterId == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if request.auth != null
+        && isValidId(reportId)
+        && !exists(/databases/$(database)/documents/reel_reports/$(reportId))
+        && isValidString(request.resource.data.reelId, 1, 200)
+        && request.resource.data.reporterId == request.auth.uid
+        && isValidString(request.resource.data.reason, 1, 500);
+      allow update, delete: if false;
+    }
+
+    match /safety_reports/{reportId} {
+      allow get: if request.auth != null
+        && (isAdmin() || resource == null || resource.data.reporterUid == request.auth.uid);
+      allow list: if isAdmin();
+      allow create: if isValidId(reportId)
+        && !exists(/databases/$(database)/documents/safety_reports/$(reportId))
+        && isValidSafetyReport(request.resource.data, reportId);
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'adminAction', 'adminNote', 'reviewedBy', 'reviewedAt', 'updatedAt'
+        ])
+        && request.resource.data.status in ['pending', 'under_review', 'action_taken', 'dismissed']
+        && request.resource.data.adminAction in ['none', 'dismiss', 'warn_user', 'hide_content', 'restore_content', 'restrict_account', 'suspend_account', 'restore_account']
+        && (!('adminNote' in request.resource.data) || (request.resource.data.adminNote is string && request.resource.data.adminNote.size() <= 500))
+        && request.resource.data.updatedAt is number;
       allow delete: if false;
     }
 
-    // Unique 6-digit referral code ownership index
+    match /moderation_actions/{actionId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidModerationActionLog(request.resource.data, actionId);
+      allow update, delete: if false;
+    }
+
+    // ==================== REAL-TIME PRIVATE CHAT ====================
+
+    match /conversations/{conversationId} {
+      allow get: if request.auth != null
+        && ((resource == null && isConversationIdMember(conversationId))
+            || (resource != null && request.auth.uid in resource.data.participants));
+      allow list: if request.auth != null
+        && request.auth.uid in resource.data.participants;
+      allow create: if isValidConversationCreate(request.resource.data, conversationId);
+      allow update: if request.auth != null
+        && request.auth.uid in resource.data.participants
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'lastMessageText', 'lastMessageSenderUid', 'lastMessageAt',
+          'unreadBy', 'participantProfiles', 'updatedAt'
+        ])
+        && request.resource.data.participants == resource.data.participants
+        && request.resource.data.participantUsernames == resource.data.participantUsernames
+        && request.resource.data.id == resource.data.id
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.lastMessageText is string
+        && request.resource.data.lastMessageText.size() <= 1000
+        && request.resource.data.lastMessageAt is number
+        && request.resource.data.lastMessageAt >= resource.data.lastMessageAt
+        && request.resource.data.updatedAt is number
+        && request.resource.data.updatedAt > 0
+        && (!('lastMessageText' in request.resource.data.diff(resource.data).affectedKeys())
+            || (request.resource.data.lastMessageSenderUid == request.auth.uid
+                && !isBlockedBetween(resource.data.participants[0], resource.data.participants[1])))
+        && request.resource.data.unreadBy is map
+        && request.resource.data.unreadBy.keys().hasAll(resource.data.participants)
+        && request.resource.data.unreadBy.keys().hasOnly(resource.data.participants);
+      allow delete: if false;
+
+      match /messages/{messageId} {
+        allow get, list: if isConversationMember(conversationId);
+        allow create: if isValidId(messageId)
+          && isConversationMemberAfter(conversationId)
+          && request.resource.data.keys().hasAll([
+            'id', 'conversationId', 'senderUid', 'senderUsername',
+            'recipientUid', 'text', 'createdAt', 'readAt'
+          ])
+          && request.resource.data.keys().hasOnly([
+            'id', 'conversationId', 'senderUid', 'senderUsername',
+            'recipientUid', 'text', 'createdAt', 'readAt'
+          ])
+          && request.resource.data.id == messageId
+          && request.resource.data.conversationId == conversationId
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.senderUid != 'guest_user'
+          && request.resource.data.recipientUid != request.auth.uid
+          && request.resource.data.recipientUid in getAfter(/databases/$(database)/documents/conversations/$(conversationId)).data.participants
+          && !isBlockedBetween(request.auth.uid, request.resource.data.recipientUid)
+          && isValidString(request.resource.data.senderUsername, 1, 60)
+          && isValidString(request.resource.data.text, 1, 2000)
+          && request.resource.data.readAt == null
+          && request.resource.data.createdAt is number
+          && request.resource.data.createdAt > 0;
+        allow update: if isConversationMember(conversationId)
+          && resource.data.recipientUid == request.auth.uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt'])
+          && request.resource.data.readAt is number
+          && request.resource.data.readAt > 0;
+        allow delete: if false;
+      }
+    }
+
+    // ==================== PRESENCE ====================
+
+    match /presence/{userId} {
+      allow get: if request.auth != null
+        && (userId == request.auth.uid
+            || (
+              !isBlockedBetween(request.auth.uid, userId)
+              && (resource == null
+                  || resource.data.showOnlineStatus == true
+                  || resource.data.showLastSeen == true)
+            ));
+      allow list: if false;
+      allow create, update: if isValidPresence(request.resource.data, userId);
+      allow delete: if request.auth != null && userId == request.auth.uid;
+    }
+
+    // ==================== REFERRALS, PHONE LOCKS & REWARDS ====================
+
     match /referralCodes/{code} {
       allow read: if true;
       allow create: if request.auth != null
@@ -745,9 +1522,9 @@ service cloud.firestore {
         && resource.data.uid == request.auth.uid;
     }
 
-    // One-account-per-verified-mobile-number enforcement index
+    // Requires authenticated session (phone OTP confirms before reading this lock)
     match /phoneNumbers/{phoneKey} {
-      allow get: if isValidPhoneKey(phoneKey);
+      allow get: if request.auth != null && isValidPhoneKey(phoneKey);
       allow list: if isAdmin();
       allow create: if request.auth != null
         && isValidPhoneKey(phoneKey)
@@ -763,7 +1540,6 @@ service cloud.firestore {
         && (resource.data.uid == request.auth.uid || isAdmin());
     }
 
-    // Immutable anti-fraud referral attribution records (1 referral credit per referred user)
     match /referrals/{referredUid} {
       allow get: if request.auth != null
         && (request.auth.uid == referredUid
@@ -792,7 +1568,6 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Permanent phone-level lock so a mobile number can never trigger duplicate referrals
     match /referralPhoneLocks/{phoneKey} {
       allow get: if request.auth != null && isValidPhoneKey(phoneKey);
       allow list: if isAdmin();
@@ -808,7 +1583,6 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Launch Offer & Admin Controls Configuration
     match /appConfig/{docId} {
       allow read: if true;
       allow create: if isAdmin()
@@ -830,13 +1604,15 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // Tracks unique participants up to the 11,000-user launch offer cap
     match /rewardParticipants/{uid} {
       allow get: if request.auth != null && (request.auth.uid == uid || isAdmin());
       allow list: if isAdmin();
       allow create: if request.auth != null
         && isValidId(uid)
         && uid != 'guest_user'
+        && (uid == request.auth.uid
+            || (existsAfter(/databases/$(database)/documents/referrals/$(request.auth.uid))
+                && getAfter(/databases/$(database)/documents/referrals/$(request.auth.uid)).data.referrerUid == uid))
         && !exists(/databases/$(database)/documents/rewardParticipants/$(uid))
         && request.resource.data.keys().hasAll(['uid', 'joinedAt'])
         && request.resource.data.keys().hasOnly(['uid', 'joinedAt', 'reason'])
@@ -845,7 +1621,6 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Immutable Badge Reward Claim audit log
     match /rewardClaims/{claimId} {
       allow get, list: if request.auth != null
         && (resource == null || resource.data.uid == request.auth.uid || isAdmin());
@@ -863,9 +1638,10 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Default connection test collection
+    // Read-only connectivity probe document
     match /test/{docId} {
-      allow read, write: if true;
+      allow get: if docId == 'connection';
+      allow list, write: if false;
     }
   }
 }

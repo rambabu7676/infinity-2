@@ -35,9 +35,13 @@ import {
   MAX_REEL_DURATION_SECONDS,
   MAX_VIDEO_SIZE_BYTES,
   uploadMediaToCloudinary,
+  isValidCloudinaryMediaUrl,
+  formatUploadErrorMessage,
+  getCloudinaryVideoThumbnailUrl,
 } from '../utils/cloudinary';
 import { FollowListModal } from './FollowListModal';
 import { StoryViewerModal } from './StoryViewerModal';
+import { SmartImage } from './SmartImage';
 import { useLanguage } from '../i18n/LanguageContext';
 import {
   getActiveThemeColorHex,
@@ -93,6 +97,9 @@ interface ProfileViewProps {
   serverTimeOffsetMs?: number;
   rewardsConfig?: RewardsOfferConfig;
   onOpenBadgesRewards?: () => void;
+  onSaveHighlights?: (
+    nextHighlights: ProfileHighlight[]
+  ) => Promise<ProfileHighlight[] | void> | void;
 }
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
@@ -120,8 +127,9 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   serverTimeOffsetMs = 0,
   rewardsConfig = DEFAULT_REWARDS_CONFIG,
   onOpenBadgesRewards,
+  onSaveHighlights,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const syncedNowMs = Date.now() + (serverTimeOffsetMs || 0);
   const badgeStatus = getEffectiveBadgeStatus(userProfile, syncedNowMs);
   const activeThemeHex = getActiveThemeColorHex(userProfile, syncedNowMs);
@@ -422,35 +430,100 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           maxDimension: 1080,
         });
 
+        const finalSlideUrl = cloudResult.optimizedUrl || cloudResult.secureUrl;
+        if (!isValidCloudinaryMediaUrl(finalSlideUrl)) {
+          throw new Error('Cloudinary did not return a valid media URL');
+        }
+
+        const derivedThumb =
+          slide.mediaType === 'video'
+            ? cloudResult.thumbnailUrl || getCloudinaryVideoThumbnailUrl(finalSlideUrl)
+            : undefined;
         finalSlides.push({
           ...slide,
-          mediaUrl: cloudResult.optimizedUrl || cloudResult.secureUrl,
+          mediaUrl: finalSlideUrl,
           duration:
             slide.mediaType === 'video' && cloudResult.duration
               ? Math.min(MAX_REEL_DURATION_SECONDS, Math.max(5, Math.round(cloudResult.duration)))
               : slide.duration,
-          cloudinary: cloudResult,
+          cloudinary: derivedThumb
+            ? { ...cloudResult, thumbnailUrl: derivedThumb }
+            : cloudResult,
         });
       }
 
-      const coverSlide = finalSlides[0];
+      const persistedSlides: StorySlide[] = finalSlides
+        .filter(
+          (s) =>
+            Boolean(s.mediaUrl) &&
+            !s.mediaUrl.startsWith('blob:') &&
+            !s.mediaUrl.startsWith('data:')
+        )
+        .map((s) => {
+          const thumb =
+            s.mediaType === 'video'
+              ? s.cloudinary?.thumbnailUrl ||
+                getCloudinaryVideoThumbnailUrl(s.mediaUrl)
+              : undefined;
+          const clean: StorySlide = {
+            id: s.id,
+            mediaUrl: s.mediaUrl,
+            mediaType: s.mediaType,
+            duration: typeof s.duration === 'number' && s.duration > 0 ? s.duration : 5,
+            timestamp: typeof s.timestamp === 'number' && s.timestamp > 0 ? s.timestamp : Date.now(),
+            createdAt: s.createdAt || 'Highlight',
+          };
+          if (s.caption) clean.caption = s.caption;
+          if (s.soundTitle) clean.soundTitle = s.soundTitle;
+          if (s.expiresAt) clean.expiresAt = s.expiresAt;
+          if (s.cloudinary) {
+            clean.cloudinary = thumb
+              ? { ...s.cloudinary, thumbnailUrl: thumb }
+              : s.cloudinary;
+          } else if (thumb) {
+            clean.cloudinary = {
+              publicId: s.id,
+              secureUrl: s.mediaUrl,
+              optimizedUrl: s.mediaUrl,
+              thumbnailUrl: thumb,
+              resourceType: 'video',
+              format: 'mp4',
+              bytes: 0,
+              width: 1080,
+              height: 1920,
+              duration: clean.duration,
+            };
+          }
+          return clean;
+        });
+
+      if (persistedSlides.length === 0) {
+        throw new Error(t.profile.highlightModal.invalidMediaError);
+      }
+
+      const coverSlide = persistedSlides[0];
       const coverImageUrl =
         coverSlide.mediaType === 'video'
-          ? coverSlide.cloudinary?.thumbnailUrl || coverSlide.mediaUrl
+          ? coverSlide.cloudinary?.thumbnailUrl ||
+            getCloudinaryVideoThumbnailUrl(coverSlide.mediaUrl) ||
+            coverSlide.mediaUrl
           : coverSlide.mediaUrl;
 
       const newHighlight: ProfileHighlight = {
-        id: `hl-${Date.now()}`,
+        id: `hl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         title: highlightTitle.trim() || t.profile.highlightLabel,
         image: coverImageUrl,
         coverType: coverSlide.mediaType === 'video' ? 'video' : 'image',
-        slides: finalSlides,
+        slides: persistedSlides,
         createdAt: Date.now(),
       };
 
-      onUpdateProfile({
-        highlights: [...(userProfile.highlights || []), newHighlight],
-      });
+      const nextHighlights = [...(userProfile.highlights || []), newHighlight];
+      if (onSaveHighlights) {
+        await onSaveHighlights(nextHighlights);
+      } else {
+        onUpdateProfile({ highlights: nextHighlights });
+      }
       playWinChime();
       cleanupHighlightGalleryTemp();
       setHighlightUploadProgressText(null);
@@ -463,6 +536,32 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       setHighlightError(
         err?.message || t.profile.highlightModal.invalidMediaError
       );
+    }
+  };
+
+  const handleDeleteHighlight = async (highlightId: string) => {
+    const nextHighlights = (userProfile.highlights || []).filter(
+      (h) => h.id !== highlightId
+    );
+    try {
+      if (onSaveHighlights) {
+        await onSaveHighlights(nextHighlights);
+      } else {
+        onUpdateProfile({ highlights: nextHighlights });
+      }
+      setActiveHighlightStory(null);
+      setHighlightNotice(
+        language === 'hi' ? 'हाइलाइट हटाया गया' : 'Highlight removed'
+      );
+      setTimeout(() => setHighlightNotice(null), 2200);
+    } catch (err: any) {
+      console.error('Failed to delete highlight:', err);
+      setHighlightNotice(
+        language === 'hi'
+          ? 'हाइलाइट हटाने में त्रुटि आई'
+          : 'Failed to remove highlight'
+      );
+      setTimeout(() => setHighlightNotice(null), 2500);
     }
   };
 
@@ -479,7 +578,10 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
     const coverAvatar =
       h.coverType === 'video' || slides[0]?.mediaType === 'video'
-        ? slides[0]?.cloudinary?.thumbnailUrl || userProfile.avatarUrl || ''
+        ? slides[0]?.cloudinary?.thumbnailUrl ||
+          getCloudinaryVideoThumbnailUrl(slides[0]?.mediaUrl) ||
+          userProfile.avatarUrl ||
+          ''
         : h.image || userProfile.avatarUrl || '';
 
     setActiveHighlightStory({
@@ -539,6 +641,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
     try {
       setIsUploadingAvatar(true);
+      setEditError(null);
       playClickSound();
 
       // Compress client-side before upload
@@ -552,10 +655,14 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
       });
 
       const newAvatarUrl = result.optimizedUrl || result.secureUrl;
+      if (!isValidCloudinaryMediaUrl(newAvatarUrl)) {
+        throw new Error('Cloudinary did not return a valid media URL');
+      }
       onUpdateProfile({ avatarUrl: newAvatarUrl });
       playWinChime();
     } catch (err: any) {
       console.error('Failed to upload avatar to Cloudinary:', err);
+      setEditError(formatUploadErrorMessage(err, language === 'hi'));
     } finally {
       setIsUploadingAvatar(false);
       if (avatarFileInputRef.current) {
@@ -758,9 +865,12 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         <div className="relative shrink-0">
           <div className="w-20 h-20 rounded-full relative overflow-hidden shadow-lg ring-1 ring-white/10 bg-zinc-900">
             {userProfile.avatarUrl ? (
-              <img
+              <SmartImage
                 src={userProfile.avatarUrl}
                 alt={userProfile.name || userProfile.username}
+                preset="avatar"
+                sizes="88px"
+                priority
                 className="w-full h-full rounded-full object-cover"
               />
             ) : (
@@ -1040,7 +1150,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         {(userProfile.highlights || []).map((h) => {
           const isVideoCover =
             h.coverType === 'video' || h.slides?.[0]?.mediaType === 'video';
-          const videoPosterUrl = h.slides?.[0]?.cloudinary?.thumbnailUrl;
+          const rawVideoPoster = h.slides?.[0]?.cloudinary?.thumbnailUrl;
+          const derivedVideoPoster = isVideoCover
+            ? rawVideoPoster ||
+              (h.slides?.[0]?.mediaUrl
+                ? getCloudinaryVideoThumbnailUrl(h.slides[0].mediaUrl)
+                : undefined) ||
+              (h.image && h.image.includes('res.cloudinary.com')
+                ? getCloudinaryVideoThumbnailUrl(h.image) ||
+                  (!h.image.includes('/video/upload/') ? h.image : undefined)
+                : undefined)
+            : undefined;
+          const videoPosterUrl = derivedVideoPoster;
 
           return (
             <div
@@ -1055,9 +1176,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 {h.image ? (
                   isVideoCover ? (
                     videoPosterUrl ? (
-                      <img
+                      <SmartImage
                         src={videoPosterUrl}
                         alt={h.title}
+                        preset="avatar"
+                        sizes="64px"
                         className="w-full h-full rounded-full object-cover border border-black"
                       />
                     ) : (
@@ -1065,14 +1188,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         src={h.image}
                         muted
                         playsInline
-                        preload="metadata"
+                        preload="none"
                         className="w-full h-full rounded-full object-cover border border-black"
                       />
                     )
                   ) : (
-                    <img
+                    <SmartImage
                       src={h.image}
                       alt={h.title}
+                      preset="avatar"
+                      sizes="64px"
                       className="w-full h-full rounded-full object-cover border border-black"
                     />
                   )
@@ -1107,14 +1232,15 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   playClickSound();
                   onSelectReel(reel);
                 }}
-                className="group relative aspect-[3/4] overflow-hidden bg-zinc-950 cursor-pointer select-none active:opacity-90 transition-opacity"
+                className="feed-grid-item group relative aspect-[3/4] overflow-hidden bg-zinc-950 cursor-pointer select-none active:opacity-90 transition-opacity"
               >
                 {/* Thumbnail Image */}
-                <img
-                  src={reel.posterUrl}
+                <SmartImage
+                  src={reel.posterUrl || reel.videoUrl}
                   alt={reel.title}
+                  preset="grid"
+                  sizes="(max-width: 480px) 34vw, 180px"
                   className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-102"
-                  loading="lazy"
                 />
 
                 {/* Subtle vignette gradient */}
@@ -1176,9 +1302,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                 >
                   <div className="w-18 h-18 rounded-full p-[2px] bg-gradient-to-tr from-[#00FF88] via-[#00E5FF] to-[#3B82F6] overflow-hidden">
                     {userProfile.avatarUrl ? (
-                      <img
+                      <SmartImage
                         src={userProfile.avatarUrl}
                         alt="Avatar"
+                        preset="avatar"
+                        sizes="76px"
                         className="w-full h-full rounded-full object-cover"
                       />
                     ) : (
@@ -1453,9 +1581,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
               {/* Profile Promo Preview Card */}
               <div className="flex items-center gap-3 p-3 rounded-2xl bg-zinc-900/90 border border-zinc-800">
                 {userProfile.avatarUrl ? (
-                  <img
+                  <SmartImage
                     src={userProfile.avatarUrl}
                     alt={userProfile.username}
+                    preset="avatar"
+                    sizes="48px"
                     className="w-11 h-11 rounded-full object-cover ring-2 ring-[#00E5FF]"
                   />
                 ) : (
@@ -1790,9 +1920,11 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </span>
                         <div className="w-11 h-14 rounded-lg overflow-hidden bg-zinc-800 shrink-0">
                           {item.posterUrl ? (
-                            <img
+                            <SmartImage
                               src={item.posterUrl}
                               alt={item.title}
+                              preset="thumb"
+                              sizes="60px"
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -2187,25 +2319,34 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         }`}
                       >
                         {slide.mediaType === 'video' ? (
-                          thumbUrl ? (
-                            <img
-                              src={thumbUrl}
-                              alt={slide.caption || 'Story'}
-                              className="w-full h-full object-cover"
-                            />
-                          ) : (
-                            <video
-                              src={slide.mediaUrl}
-                              muted
-                              playsInline
-                              preload="metadata"
-                              className="w-full h-full object-cover"
-                            />
-                          )
+                          (() => {
+                            const resolvedThumb =
+                              thumbUrl ||
+                              getCloudinaryVideoThumbnailUrl(slide.mediaUrl);
+                            return resolvedThumb ? (
+                              <SmartImage
+                                src={resolvedThumb}
+                                alt={slide.caption || 'Story'}
+                                preset="thumb"
+                                sizes="120px"
+                                className="w-full h-full object-cover"
+                              />
+                            ) : (
+                              <video
+                                src={slide.mediaUrl}
+                                muted
+                                playsInline
+                                preload="metadata"
+                                className="w-full h-full object-cover"
+                              />
+                            );
+                          })()
                         ) : (
-                          <img
+                          <SmartImage
                             src={slide.mediaUrl}
                             alt={slide.caption || 'Story'}
+                            preset="thumb"
+                            sizes="120px"
                             className="w-full h-full object-cover"
                           />
                         )}
@@ -2304,6 +2445,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
         currentUserUid={userProfile.uid}
         currentUsername={userProfile.username}
         currentUserAvatar={userProfile.avatarUrl}
+        isHighlight={true}
+        onDeleteHighlight={!isGuestProfile ? handleDeleteHighlight : undefined}
       />
     </div>
   );
